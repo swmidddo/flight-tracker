@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '7.6';
+    const APP_VERSION = '7.7';
     
     function checkForUpdates() {
         fetch('index.html?t=' + Date.now())
@@ -210,6 +210,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let hideInternational = safeStorage.getItem('pref_hideInternational', 'false') === 'true';
     let mobileOptimized = safeStorage.getItem('pref_mobileOptimized', 'false') === 'true';
     let weatherRadarActive = safeStorage.getItem('pref_weatherRadarActive', 'false') === 'true';
+    let altitudeColorMode = safeStorage.getItem('pref_altitudeColorMode', 'false') === 'true';
+    let isFollowingAircraft = false;
     let weatherRadarLayer = null;
     let fetchFailCount = 0;
 
@@ -293,6 +295,65 @@ document.addEventListener('DOMContentLoaded', () => {
     // Update visibility on map zoom
     map.on('zoomend', updateAirportMarkersVisibility);
 
+    function getAirportTimezone(state) {
+        if (state === 'WA') return { tz: 'Australia/Perth', label: 'AWST (UTC+8)' };
+        if (state === 'SA') return { tz: 'Australia/Adelaide', label: 'ACST (UTC+9:30)' };
+        if (state === 'NT') return { tz: 'Australia/Darwin', label: 'ACST (UTC+9:30)' };
+        return { tz: 'Australia/Sydney', label: 'AEST (UTC+10)' };
+    }
+
+    function buildAirportPopupContent(airport) {
+        const list = getActiveRouteList();
+        const deps = list.filter(f => f.origin && f.origin.code === airport.code && f.status !== 'Landed').length;
+        const arrs = list.filter(f => f.dest && f.dest.code === airport.code && f.status !== 'Landed').length;
+        
+        const tzInfo = getAirportTimezone(airport.state);
+        let timeStr = '--:--';
+        try {
+            timeStr = new Date().toLocaleTimeString('en-AU', { timeZone: tzInfo.tz, hour: '2-digit', minute: '2-digit' });
+        } catch(e) {
+            timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }
+
+        return `
+            <div class="airport-hub-popup">
+                <div class="hub-header">
+                    <div class="hub-title">
+                        <span>${airport.name}</span>
+                        <span class="hub-code-badge">${airport.code}</span>
+                    </div>
+                    <div class="hub-city">${airport.city}, ${airport.state}</div>
+                </div>
+                <div class="hub-stats-row">
+                    <div class="hub-stat-item">
+                        <span class="hub-stat-val">${deps}</span>
+                        <span class="hub-stat-label">Departures</span>
+                    </div>
+                    <div class="hub-stat-item">
+                        <span class="hub-stat-val">${arrs}</span>
+                        <span class="hub-stat-label">Arrivals</span>
+                    </div>
+                    <div class="hub-stat-item">
+                        <span class="hub-stat-val">${deps + arrs}</span>
+                        <span class="hub-stat-label">Active</span>
+                    </div>
+                </div>
+                <div class="hub-time-row">
+                    <span>Local Hub Time:</span>
+                    <strong class="hub-time-val">${timeStr} ${tzInfo.label.split(' ')[0]}</strong>
+                </div>
+                <button class="hub-filter-btn" onclick="window.selectAirportFromPopup('${airport.code}')">
+                    ✈ View Hub Flights (${deps + arrs})
+                </button>
+            </div>
+        `;
+    }
+
+    window.selectAirportFromPopup = function(code) {
+        map.closePopup();
+        selectAirport(code);
+    };
+
     Object.values(window.AIRPORTS).forEach(airport => {
         const customIcon = L.divIcon({
             className: `airport-marker`,
@@ -304,12 +365,14 @@ document.addEventListener('DOMContentLoaded', () => {
             iconAnchor: [12, 12]
         });
 
-        const marker = L.marker([airport.lat, airport.lon], { icon: customIcon })
-            .bindPopup(`<b>${airport.name}</b><br>${airport.city}, ${airport.state}`);
+        const marker = L.marker([airport.lat, airport.lon], { icon: customIcon });
 
         marker.on('click', (e) => {
             L.DomEvent.stopPropagation(e);
-            selectAirport(airport.code);
+            marker.bindPopup(buildAirportPopupContent(airport), {
+                maxWidth: 280,
+                autoPan: true
+            }).openPopup();
         });
 
         airportMarkers[airport.code] = marker;
@@ -318,7 +381,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // Run initial zoom visibility filter
     updateAirportMarkersVisibility();
 
-    // 5. Plane Marker Icon Factory
+    // 5. Plane Marker Color and Icon Factory
+    function getFlightMarkerColor(flight) {
+        if (altitudeColorMode) {
+            if (flight.currentAlt >= 30000) return '#8b5cf6'; // High Altitude Cruise (Purple)
+            if (flight.currentAlt >= 15000) return '#06b6d4'; // Mid Altitude (Electric Cyan)
+            if (flight.currentAlt >= 2000) return '#10b981';  // Low Climb / Approach (Emerald)
+            return '#f59e0b'; // Ground / Taxi (Amber)
+        }
+        return flight.airlineColor || '#06b6d4';
+    }
+
     function createPlaneIcon(heading, color, isSelected, isScheduled, status) {
         const size = isSelected ? 32 : 22;
         const glowSize = isSelected ? '12px' : '4px';
@@ -483,10 +556,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const isSelected = flight.id === selectedFlightId;
             const latlng = [flight.currentLat, flight.currentLon];
             const isScheduled = ['Scheduled', 'Boarding', 'Delayed'].includes(flight.status);
+            const markerColor = getFlightMarkerColor(flight);
 
             if (!planeMarkers[flight.id]) {
                 const marker = L.marker(latlng, {
-                    icon: createPlaneIcon(flight.currentHeading, flight.airlineColor, isSelected, isScheduled, flight.status),
+                    icon: createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status),
                     zIndexOffset: isSelected ? 2000 : 500
                 }).addTo(map);
 
@@ -500,7 +574,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 // Cache state values on marker to prevent unnecessary redraws
                 marker._lastHeading = flight.currentHeading;
-                marker._lastColor = flight.airlineColor;
+                marker._lastColor = markerColor;
                 marker._lastSelected = isSelected;
                 marker._lastScheduled = isScheduled;
                 marker._lastStatus = flight.status;
@@ -515,14 +589,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 // Only call setIcon if the icon properties changed (highly optimized)
                 if (marker._lastHeading !== flight.currentHeading || 
-                    marker._lastColor !== flight.airlineColor || 
+                    marker._lastColor !== markerColor || 
                     marker._lastSelected !== isSelected ||
                     marker._lastScheduled !== isScheduled ||
                     marker._lastStatus !== flight.status) {
                     
-                    marker.setIcon(createPlaneIcon(flight.currentHeading, flight.airlineColor, isSelected, isScheduled, flight.status));
+                    marker.setIcon(createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status));
                     marker._lastHeading = flight.currentHeading;
-                    marker._lastColor = flight.airlineColor;
+                    marker._lastColor = markerColor;
                     marker._lastSelected = isSelected;
                     marker._lastScheduled = isScheduled;
                     marker._lastStatus = flight.status;
@@ -538,6 +612,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 delete planeMarkers[id];
             }
         });
+
+        // Follow selected aircraft if mode is active
+        if (isFollowingAircraft && selectedFlightId) {
+            const trackedFlight = flights.find(item => item.id === selectedFlightId);
+            if (trackedFlight && trackedFlight.status !== 'Landed' && trackedFlight.currentLat && trackedFlight.currentLon) {
+                map.panTo([trackedFlight.currentLat, trackedFlight.currentLon], { animate: true, duration: 0.8 });
+            }
+        }
 
         // Redraw route lines
         renderFlightPathRoute(flights);
@@ -768,6 +850,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         drawer.classList.add('active');
+
+        const followBtn = document.getElementById('btn-follow-flight');
+        if (followBtn) {
+            if (isFollowingAircraft) {
+                followBtn.classList.add('following');
+                followBtn.innerHTML = '🎯 Following';
+            } else {
+                followBtn.classList.remove('following');
+                followBtn.innerHTML = '🎯 Follow';
+            }
+        }
 
         const carrierLogo = document.getElementById('telemetry-carrier-logo');
         carrierLogo.style.backgroundColor = flight.airlineColor;
@@ -1583,6 +1676,7 @@ document.addEventListener('DOMContentLoaded', () => {
         localStorage.setItem('pref_hideInternational', hideInternational);
         localStorage.setItem('pref_mobileOptimized', mobileOptimized);
         localStorage.setItem('pref_weatherRadarActive', weatherRadarLayer !== null);
+        localStorage.setItem('pref_altitudeColorMode', altitudeColorMode);
     }
 
     function setWeatherRadarState(active) {
@@ -1711,7 +1805,43 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('btn-close-drawer').addEventListener('click', () => {
         selectedFlightId = null;
+        isFollowingAircraft = false;
+        const btnFollow = document.getElementById('btn-follow-flight');
+        if (btnFollow) {
+            btnFollow.classList.remove('following');
+            btnFollow.innerHTML = '🎯 Follow';
+        }
         updateDashboard(getActiveRouteList());
+    });
+
+    const btnFollow = document.getElementById('btn-follow-flight');
+    if (btnFollow) {
+        btnFollow.addEventListener('click', () => {
+            if (!selectedFlightId) return;
+            isFollowingAircraft = !isFollowingAircraft;
+            if (isFollowingAircraft) {
+                btnFollow.classList.add('following');
+                btnFollow.innerHTML = '🎯 Following';
+                const f = getActiveRouteList().find(item => item.id === selectedFlightId);
+                if (f && f.currentLat && f.currentLon) {
+                    map.panTo([f.currentLat, f.currentLon], { animate: true, duration: 0.8 });
+                }
+            } else {
+                btnFollow.classList.remove('following');
+                btnFollow.innerHTML = '🎯 Follow';
+            }
+        });
+    }
+
+    map.on('dragstart', () => {
+        if (isFollowingAircraft) {
+            isFollowingAircraft = false;
+            const btnFollow = document.getElementById('btn-follow-flight');
+            if (btnFollow) {
+                btnFollow.classList.remove('following');
+                btnFollow.innerHTML = '🎯 Follow';
+            }
+        }
     });
 
     // Lightbox modal event handlers for aircraft photos
@@ -2392,6 +2522,20 @@ document.addEventListener('DOMContentLoaded', () => {
         btnRoad.addEventListener('click', () => changeMapTheme('roadmap'));
         btnDark.addEventListener('click', () => changeMapTheme('dark'));
         btnSat.addEventListener('click', () => changeMapTheme('satellite'));
+    }
+
+    // Set altitude color mode button
+    const btnAltMode = document.getElementById('btn-altitude-color-mode');
+    if (btnAltMode) {
+        if (altitudeColorMode) btnAltMode.classList.add('active');
+        btnAltMode.addEventListener('click', () => {
+            altitudeColorMode = !altitudeColorMode;
+            savePreferences();
+            btnAltMode.classList.toggle('active', altitudeColorMode);
+            // Invalidate plane marker color cache to force re-coloring
+            Object.values(planeMarkers).forEach(m => { m._lastColor = null; });
+            updateMapLayers(getActiveRouteList());
+        });
     }
 
     if (weatherRadarActive) {
