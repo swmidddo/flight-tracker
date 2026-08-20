@@ -21,7 +21,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
     
     <!-- Custom CSS styling -->
-    <link rel="stylesheet" href="style.css?v=7.3">
+    <link rel="stylesheet" href="style.css?v=7.4">
 </head>
 <body>
 
@@ -140,6 +140,44 @@
                         <div class="status-col">
                             <span class="card-label">Schedule Info</span>
                             <strong id="telemetry-delay-text" class="status-val text-emerald">On Time</strong>
+                        </div>
+                    </div>
+
+                    <!-- Aircraft Technical Specs & Registry Card -->
+                    <div class="aircraft-specs-card">
+                        <div class="specs-card-header">
+                            <span class="specs-title">✈ AIRCRAFT & REGISTRY</span>
+                            <span id="telemetry-hex-badge" class="hex-badge">HEX: --</span>
+                        </div>
+                        <div class="specs-owner-row">
+                            <span class="specs-label">Owner / Operator:</span>
+                            <strong id="telemetry-owner" class="specs-val">Commercial Air Transport</strong>
+                        </div>
+                        <div class="specs-grid">
+                            <div class="spec-item">
+                                <span class="spec-label">Class</span>
+                                <span id="telemetry-spec-class" class="spec-val">Narrow-Body Twin-Jet</span>
+                            </div>
+                            <div class="spec-item">
+                                <span class="spec-label">Capacity</span>
+                                <span id="telemetry-spec-capacity" class="spec-val">174–189 Seats</span>
+                            </div>
+                            <div class="spec-item">
+                                <span class="spec-label">Engines</span>
+                                <span id="telemetry-spec-engines" class="spec-val">2× CFM56-7B</span>
+                            </div>
+                            <div class="spec-item">
+                                <span class="spec-label">Cruise</span>
+                                <span id="telemetry-spec-speed" class="spec-val">840 km/h (M0.785)</span>
+                            </div>
+                            <div class="spec-item">
+                                <span class="spec-label">Max Range</span>
+                                <span id="telemetry-spec-range" class="spec-val">5,765 km</span>
+                            </div>
+                            <div class="spec-item">
+                                <span class="spec-label">Ceiling</span>
+                                <span id="telemetry-spec-ceiling" class="spec-val">41,000 ft</span>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -275,7 +313,7 @@
             <!-- Sidebar Footer with Version Info -->
             <div class="sidebar-footer">
                 <span>AeroTrack Pro © 2026</span>
-                <span id="app-version-display" class="version-label">v7.3</span>
+                <span id="app-version-display" class="version-label">v7.4</span>
             </div>
         </div>
 
@@ -285,9 +323,9 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
     <!-- Application modules -->
-    <script src="airports.js?v=7.3"></script>
-    <script src="airlines.js?v=7.3"></script>
-    <script src="simulator.js?v=7.3"></script>
-    <script src="app.js?v=7.3"></script>
+    <script src="airports.js?v=7.4"></script>
+    <script src="airlines.js?v=7.4"></script>
+    <script src="simulator.js?v=7.4"></script>
+    <script src="app.js?v=7.4"></script>
 </body>
 </html>

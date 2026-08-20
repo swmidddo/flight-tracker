@@ -8,10 +8,13 @@ const PORT = process.env.PORT || 8080;
 // Load static databases (supported via module.exports in these files)
 let AIRPORTS = null;
 let AIRLINES = null;
+let getAircraftSpecs = null;
 
 try {
     AIRPORTS = require('./airports.js');
     AIRLINES = require('./airlines.js');
+    const specsModule = require('./aircraft_specs.js');
+    getAircraftSpecs = specsModule.getAircraftSpecs;
 } catch (e) {
     console.log("Error loading static databases in server.js:", e.message);
 }
@@ -22,6 +25,10 @@ let fr24Cache = {
     timestamp: 0
 };
 const CACHE_TTL_MS = 5000; // 5 seconds cache
+
+// In-memory cache for on-demand aircraft & route enrichment (24 hours TTL)
+const aircraftDetailsCache = new Map();
+const AIRCRAFT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const MIME_TYPES = {
     '.html': 'text/html',
@@ -90,6 +97,80 @@ function fetchFlightRadar24Data() {
             });
         }).on('error', (err) => {
             reject(err);
+        });
+    });
+}
+
+// Fetch aircraft information from HexDB.io (Free open-access API)
+function fetchHexDBAircraft(hex) {
+    if (!hex) return Promise.resolve(null);
+    return new Promise((resolve) => {
+        const cleanHex = hex.trim().toUpperCase();
+        const url = `https://hexdb.io/api/v1/aircraft/${cleanHex}`;
+        const options = {
+            headers: {
+                'User-Agent': 'AeroTrackPro/2.0 (Australian Flight Tracker)',
+                'Accept': 'application/json'
+            },
+            timeout: 3500
+        };
+
+        https.get(url, options, (res) => {
+            let data = '';
+            res.on('data', (chunk) => { data += chunk; });
+            res.on('end', () => {
+                if (res.statusCode === 200) {
+                    try {
+                        resolve(JSON.parse(data));
+                    } catch (e) {
+                        resolve(null);
+                    }
+                } else {
+                    resolve(null);
+                }
+            });
+        }).on('error', () => {
+            resolve(null);
+        }).on('timeout', function() {
+            this.destroy();
+            resolve(null);
+        });
+    });
+}
+
+// Fetch route information from HexDB.io (Free open-access API)
+function fetchHexDBRoute(callsign) {
+    if (!callsign) return Promise.resolve(null);
+    return new Promise((resolve) => {
+        const cleanCallsign = callsign.trim().toUpperCase();
+        const url = `https://hexdb.io/api/v1/route/icao/${cleanCallsign}`;
+        const options = {
+            headers: {
+                'User-Agent': 'AeroTrackPro/2.0 (Australian Flight Tracker)',
+                'Accept': 'application/json'
+            },
+            timeout: 3000
+        };
+
+        https.get(url, options, (res) => {
+            let data = '';
+            res.on('data', (chunk) => { data += chunk; });
+            res.on('end', () => {
+                if (res.statusCode === 200) {
+                    try {
+                        resolve(JSON.parse(data));
+                    } catch (e) {
+                        resolve(null);
+                    }
+                } else {
+                    resolve(null);
+                }
+            });
+        }).on('error', () => {
+            resolve(null);
+        }).on('timeout', function() {
+            this.destroy();
+            resolve(null);
         });
     });
 }
@@ -175,6 +256,7 @@ function generateBookedScheduledFlights(now) {
             id: `SCHED-${t.flightNo}-${hourEpoch}`,
             flightNo: t.flightNo,
             callsign: t.flightNo,
+            hex: `7C${('0000' + i.toString(16).toUpperCase()).slice(-4)}`,
             airline: airlineName,
             airlineCode: t.airlineCode,
             airlineColor: airlineColor,
@@ -356,10 +438,13 @@ function parseFlightRadar24Data(raw) {
             status = "Climbing";
         }
 
+        const hex = (flightArr[0] || '').trim().toUpperCase();
+
         parsedFlights.push({
             id: `LIVE-${flightNo}-${key}`,
             flightNo: flightNo,
             callsign: callsign,
+            hex: hex,
             airline: airlineName,
             airlineCode: airlineCode,
             airlineColor: airlineColor,
@@ -483,7 +568,103 @@ const server = http.createServer((req, res) => {
         return;
     }
 
-    // 2. Static File Server
+    // 2. API Route: Fetch Enriched Aircraft & Route Details
+    if (safeUrl === '/api/aircraft-details') {
+        const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
+        const hex = (parsedUrl.searchParams.get('hex') || '').trim().toUpperCase();
+        const callsign = (parsedUrl.searchParams.get('callsign') || '').trim().toUpperCase();
+        const type = (parsedUrl.searchParams.get('type') || '').trim().toUpperCase();
+        const reg = (parsedUrl.searchParams.get('reg') || '').trim().toUpperCase();
+
+        const cacheKey = `${hex}_${callsign}_${type}_${reg}`;
+        const now = Date.now();
+
+        if (aircraftDetailsCache.has(cacheKey)) {
+            const cachedItem = aircraftDetailsCache.get(cacheKey);
+            if (now - cachedItem.timestamp < AIRCRAFT_CACHE_TTL_MS) {
+                res.writeHead(200, {
+                    'Content-Type': 'application/json',
+                    'Access-Control-Allow-Origin': '*'
+                });
+                res.end(JSON.stringify({
+                    success: true,
+                    cached: true,
+                    data: cachedItem.data
+                }));
+                return;
+            }
+        }
+
+        // Fetch HexDB info for hex & route concurrently
+        Promise.all([
+            hex ? fetchHexDBAircraft(hex) : Promise.resolve(null),
+            callsign ? fetchHexDBRoute(callsign) : Promise.resolve(null)
+        ]).then(([hexData, routeData]) => {
+            const resolvedReg = (hexData && hexData.Registration) ? hexData.Registration : reg;
+            const resolvedManufacturer = (hexData && hexData.Manufacturer) ? hexData.Manufacturer : '';
+            const resolvedType = (hexData && hexData.ICAOTypeCode) ? hexData.ICAOTypeCode : type;
+            const resolvedModel = (hexData && hexData.Type) ? hexData.Type : '';
+            const registeredOwners = (hexData && hexData.RegisteredOwners) ? hexData.RegisteredOwners : '';
+            const operatorCode = (hexData && hexData.OperatorFlagCode) ? hexData.OperatorFlagCode : '';
+
+            // Resolve rich aircraft technical specifications
+            const specs = getAircraftSpecs ? getAircraftSpecs(resolvedType, resolvedModel) : null;
+
+            const enrichedPayload = {
+                hex: hex || (hexData ? hexData.ModeS : ''),
+                registration: resolvedReg,
+                manufacturer: resolvedManufacturer || (specs ? specs.manufacturer : 'Aviation Manufacturer'),
+                modelName: resolvedModel || (specs ? specs.name : resolvedType),
+                icaoType: resolvedType,
+                registeredOwners: registeredOwners || (operatorCode ? `Operator Code: ${operatorCode}` : 'Commercial Air Transport'),
+                operatorCode: operatorCode,
+                specs: specs,
+                route: routeData ? routeData.route : null
+            };
+
+            aircraftDetailsCache.set(cacheKey, {
+                data: enrichedPayload,
+                timestamp: now
+            });
+
+            res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': '*'
+            });
+            res.end(JSON.stringify({
+                success: true,
+                cached: false,
+                data: enrichedPayload
+            }));
+        }).catch(err => {
+            const fallbackSpecs = getAircraftSpecs ? getAircraftSpecs(type, '') : null;
+            const fallbackPayload = {
+                hex: hex,
+                registration: reg,
+                manufacturer: fallbackSpecs ? fallbackSpecs.manufacturer : 'Aviation Manufacturer',
+                modelName: fallbackSpecs ? fallbackSpecs.name : type,
+                icaoType: type,
+                registeredOwners: 'Commercial Air Transport',
+                operatorCode: '',
+                specs: fallbackSpecs,
+                route: null
+            };
+
+            res.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': '*'
+            });
+            res.end(JSON.stringify({
+                success: true,
+                fallback: true,
+                error: err.message,
+                data: fallbackPayload
+            }));
+        });
+        return;
+    }
+
+    // 3. Static File Server
     let filePath = path.join(__dirname, safeUrl === '/' ? 'index.html' : safeUrl);
     const extname = path.extname(filePath);
     let contentType = MIME_TYPES[extname] || 'application/octet-stream';
