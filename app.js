@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '7.4';
+    const APP_VERSION = '7.5';
     
     function checkForUpdates() {
         fetch('index.html?t=' + Date.now())
@@ -58,6 +58,10 @@ document.addEventListener('DOMContentLoaded', () => {
     
     setTimeout(checkForUpdates, 2000);
     setInterval(checkForUpdates, 30000);
+
+    // Client-side enriched aircraft details cache (prevents UI swapping/flicker across radar ticks)
+    const clientAircraftCache = new Map();
+    const pendingEnrichmentRequests = new Set();
 
     // Safe Storage helper to avoid security exceptions (e.g. Incognito/corporate policy)
     const safeStorage = {
@@ -755,9 +759,6 @@ document.addEventListener('DOMContentLoaded', () => {
         carrierLogo.textContent = flight.airlineCode || flight.flightNo.slice(0, 2);
 
         document.getElementById('telemetry-flight-no').textContent = flight.flightNo;
-        document.getElementById('telemetry-reg').textContent = flight.registration || 'N/A';
-        document.getElementById('telemetry-aircraft-model').textContent = flight.aircraftType;
-
         document.getElementById('telemetry-origin-code').textContent = flight.origin.code;
         document.getElementById('telemetry-origin-name').textContent = flight.origin.city;
         document.getElementById('telemetry-dest-code').textContent = flight.dest.code;
@@ -820,7 +821,12 @@ document.addEventListener('DOMContentLoaded', () => {
             delayEl.className = "status-val text-emerald";
         }
 
-        // Populate Aircraft Specs & Registry Card
+        // Populate Aircraft Specs & Registry Card using client cache to prevent tick swapping
+        const cacheKey = `${flight.hex || ''}_${flight.callsign || flight.flightNo}_${flight.aircraftType}_${flight.registration || ''}`;
+        const cachedEnriched = clientAircraftCache.get(cacheKey);
+
+        const modelEl = document.getElementById('telemetry-aircraft-model');
+        const regEl = document.getElementById('telemetry-reg');
         const hexEl = document.getElementById('telemetry-hex-badge');
         const ownerEl = document.getElementById('telemetry-owner');
         const classEl = document.getElementById('telemetry-spec-class');
@@ -830,44 +836,68 @@ document.addEventListener('DOMContentLoaded', () => {
         const rangeEl = document.getElementById('telemetry-spec-range');
         const ceilingEl = document.getElementById('telemetry-spec-ceiling');
 
-        if (hexEl) hexEl.textContent = flight.hex ? `HEX: ${flight.hex}` : 'HEX: --';
-        if (ownerEl) ownerEl.textContent = flight.airline || 'Commercial Air Transport';
+        if (cachedEnriched) {
+            // Apply cached full details immediately without flickering
+            if (regEl) regEl.textContent = (cachedEnriched.registration && cachedEnriched.registration !== 'N/A') ? cachedEnriched.registration : (flight.registration || 'N/A');
+            if (modelEl) modelEl.textContent = cachedEnriched.modelName ? (cachedEnriched.manufacturer ? `${cachedEnriched.manufacturer} ${cachedEnriched.modelName}` : cachedEnriched.modelName) : flight.aircraftType;
+            if (hexEl) hexEl.textContent = cachedEnriched.hex ? `HEX: ${cachedEnriched.hex}` : (flight.hex ? `HEX: ${flight.hex}` : 'HEX: --');
+            if (ownerEl) ownerEl.textContent = cachedEnriched.registeredOwners || flight.airline || 'Commercial Air Transport';
 
-        // Load enriched aircraft details from backend API
-        const flightHex = flight.hex || '';
-        const flightCallsign = flight.callsign || flight.flightNo || '';
-        const flightType = flight.aircraftType || '';
-        const flightReg = flight.registration || '';
+            if (cachedEnriched.specs) {
+                if (classEl) classEl.textContent = cachedEnriched.specs.category || 'Commercial Aircraft';
+                if (capEl) capEl.textContent = cachedEnriched.specs.capacity || 'Variable';
+                if (engEl) engEl.textContent = cachedEnriched.specs.engines || 'Turbofan / Turboprop';
+                if (speedEl) speedEl.textContent = cachedEnriched.specs.cruiseSpeed || 'Standard Cruise';
+                if (rangeEl) rangeEl.textContent = cachedEnriched.specs.maxRange || 'Standard Range';
+                if (ceilingEl) ceilingEl.textContent = cachedEnriched.specs.serviceCeiling || '41,000 ft';
+            }
+        } else {
+            // Display initial values while fetching
+            if (regEl) regEl.textContent = flight.registration || 'N/A';
+            if (modelEl) modelEl.textContent = flight.aircraftType;
+            if (hexEl) hexEl.textContent = flight.hex ? `HEX: ${flight.hex}` : 'HEX: --';
+            if (ownerEl) ownerEl.textContent = flight.airline || 'Commercial Air Transport';
 
-        fetch(`/api/aircraft-details?hex=${encodeURIComponent(flightHex)}&callsign=${encodeURIComponent(flightCallsign)}&type=${encodeURIComponent(flightType)}&reg=${encodeURIComponent(flightReg)}`)
-            .then(res => res.json())
-            .then(resData => {
-                if (resData && resData.success && resData.data) {
-                    const d = resData.data;
-                    if (d.hex && hexEl) hexEl.textContent = `HEX: ${d.hex}`;
-                    if (d.registration && d.registration !== 'N/A') {
-                        const regEl = document.getElementById('telemetry-reg');
-                        if (regEl) regEl.textContent = d.registration;
-                    }
-                    if (d.modelName) {
-                        const modelEl = document.getElementById('telemetry-aircraft-model');
-                        if (modelEl) modelEl.textContent = d.manufacturer ? `${d.manufacturer} ${d.modelName}` : d.modelName;
-                    }
-                    if (d.registeredOwners && ownerEl) {
-                        ownerEl.textContent = d.registeredOwners;
-                    }
+            // Query server aircraft details endpoint once
+            if (!pendingEnrichmentRequests.has(cacheKey)) {
+                pendingEnrichmentRequests.add(cacheKey);
 
-                    if (d.specs) {
-                        if (classEl) classEl.textContent = d.specs.category || 'Commercial Aircraft';
-                        if (capEl) capEl.textContent = d.specs.capacity || 'Variable';
-                        if (engEl) engEl.textContent = d.specs.engines || 'Turbofan / Turboprop';
-                        if (speedEl) speedEl.textContent = d.specs.cruiseSpeed || 'Standard Cruise';
-                        if (rangeEl) rangeEl.textContent = d.specs.maxRange || 'Standard Range';
-                        if (ceilingEl) ceilingEl.textContent = d.specs.serviceCeiling || '41,000 ft';
-                    }
-                }
-            })
-            .catch(err => console.warn('Aircraft details query error:', err));
+                const flightHex = flight.hex || '';
+                const flightCallsign = flight.callsign || flight.flightNo || '';
+                const flightType = flight.aircraftType || '';
+                const flightReg = flight.registration || '';
+
+                fetch(`/api/aircraft-details?hex=${encodeURIComponent(flightHex)}&callsign=${encodeURIComponent(flightCallsign)}&type=${encodeURIComponent(flightType)}&reg=${encodeURIComponent(flightReg)}`)
+                    .then(res => res.json())
+                    .then(resData => {
+                        pendingEnrichmentRequests.delete(cacheKey);
+                        if (resData && resData.success && resData.data) {
+                            clientAircraftCache.set(cacheKey, resData.data);
+                            // If user is currently viewing this flight, update the DOM smoothly
+                            if (selectedFlightId === flight.id) {
+                                const d = resData.data;
+                                if (d.hex && hexEl) hexEl.textContent = `HEX: ${d.hex}`;
+                                if (d.registration && d.registration !== 'N/A' && regEl) regEl.textContent = d.registration;
+                                if (d.modelName && modelEl) modelEl.textContent = d.manufacturer ? `${d.manufacturer} ${d.modelName}` : d.modelName;
+                                if (d.registeredOwners && ownerEl) ownerEl.textContent = d.registeredOwners;
+
+                                if (d.specs) {
+                                    if (classEl) classEl.textContent = d.specs.category || 'Commercial Aircraft';
+                                    if (capEl) capEl.textContent = d.specs.capacity || 'Variable';
+                                    if (engEl) engEl.textContent = d.specs.engines || 'Turbofan / Turboprop';
+                                    if (speedEl) speedEl.textContent = d.specs.cruiseSpeed || 'Standard Cruise';
+                                    if (rangeEl) rangeEl.textContent = d.specs.maxRange || 'Standard Range';
+                                    if (ceilingEl) ceilingEl.textContent = d.specs.serviceCeiling || '41,000 ft';
+                                }
+                            }
+                        }
+                    })
+                    .catch(err => {
+                        pendingEnrichmentRequests.delete(cacheKey);
+                        console.warn('Aircraft details query error:', err);
+                    });
+            }
+        }
     }
 
     function getActiveRouteList() {
