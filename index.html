@@ -21,7 +21,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
     
     <!-- Custom CSS styling -->
-    <link rel="stylesheet" href="style.css?v=7.7">
+    <link rel="stylesheet" href="style.css?v=7.8">
 </head>
 <body>
 
@@ -71,10 +71,11 @@
 
             <!-- Detailed Telemetry Slider Drawer -->
             <div id="telemetry-drawer" class="telemetry-drawer">
+                <div class="drawer-drag-pill"></div>
                 <div class="drawer-header">
                     <div class="drawer-brand">
                         <div id="telemetry-carrier-logo" class="carrier-logo">QF</div>
-                        <div>
+                        <div class="drawer-brand-text">
                             <div class="flight-identity">
                                 <span id="telemetry-flight-no">QF401</span>
                                 <span id="telemetry-reg" class="aircraft-reg">VH-VXI</span>
@@ -85,7 +86,7 @@
                     <div class="drawer-actions">
                         <button id="btn-follow-flight" class="follow-drawer-btn" title="Follow Aircraft on Map">🎯 Follow</button>
                         <button id="btn-share-telemetry" class="share-drawer-btn" title="Copy Flight Summary">📋 Share</button>
-                        <button id="btn-close-drawer" class="close-drawer-btn">&times;</button>
+                        <button id="btn-close-drawer" class="close-drawer-btn" title="Close Details">&times;</button>
                     </div>
                 </div>
 
@@ -329,7 +330,7 @@
             <!-- Sidebar Footer with Version Info -->
             <div class="sidebar-footer">
                 <span>AeroTrack Pro © 2026</span>
-                <span id="app-version-display" class="version-label">v7.7</span>
+                <span id="app-version-display" class="version-label">v7.8</span>
             </div>
         </div>
 
@@ -349,9 +350,9 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
     <!-- Application modules -->
-    <script src="airports.js?v=7.7"></script>
-    <script src="airlines.js?v=7.7"></script>
-    <script src="simulator.js?v=7.7"></script>
-    <script src="app.js?v=7.7"></script>
+    <script src="airports.js?v=7.8"></script>
+    <script src="airlines.js?v=7.8"></script>
+    <script src="simulator.js?v=7.8"></script>
+    <script src="app.js?v=7.8"></script>
 </body>
 </html>

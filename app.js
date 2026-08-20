@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '7.7';
+    const APP_VERSION = '7.8';
     
     function checkForUpdates() {
         fetch('index.html?t=' + Date.now())
@@ -542,6 +542,22 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    function panMapToFlight(f, animate = true) {
+        if (!f || f.currentLat === undefined || f.currentLon === undefined) return;
+        const isMobile = window.innerWidth <= 600;
+        if (isMobile) {
+            const currentZoom = map.getZoom();
+            // Calculate pixel offset so plane is in upper visible area above bottom sheet
+            const targetPoint = map.project([f.currentLat, f.currentLon], currentZoom);
+            const offsetPoint = L.point(targetPoint.x, targetPoint.y + (window.innerHeight * 0.18));
+            const offsetLatLng = map.unproject(offsetPoint, currentZoom);
+            map.panTo(offsetLatLng, { animate: animate, duration: 0.6 });
+        } else {
+            map.panTo([f.currentLat, f.currentLon], { animate: animate, duration: 0.6 });
+        }
+    }
+
+    // Render map plane markers
     function updateMapLayers(flights) {
         const filtered = getFilteredFlights(flights);
         const visibleIds = new Set();
@@ -617,7 +633,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (isFollowingAircraft && selectedFlightId) {
             const trackedFlight = flights.find(item => item.id === selectedFlightId);
             if (trackedFlight && trackedFlight.status !== 'Landed' && trackedFlight.currentLat && trackedFlight.currentLon) {
-                map.panTo([trackedFlight.currentLat, trackedFlight.currentLon], { animate: true, duration: 0.8 });
+                panMapToFlight(trackedFlight, true);
             }
         }
 
@@ -839,6 +855,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const drawer = document.getElementById('telemetry-drawer');
         if (!selectedFlightId) {
             drawer.classList.remove('active');
+            document.body.classList.remove('drawer-active');
             return;
         }
 
@@ -846,10 +863,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!flight) {
             selectedFlightId = null;
             drawer.classList.remove('active');
+            document.body.classList.remove('drawer-active');
             return;
         }
 
         drawer.classList.add('active');
+        document.body.classList.add('drawer-active');
 
         const followBtn = document.getElementById('btn-follow-flight');
         if (followBtn) {
@@ -1332,14 +1351,22 @@ document.addEventListener('DOMContentLoaded', () => {
                     points.push([f.dest.lat, f.dest.lon]);
                 }
                 
+                const isMobile = window.innerWidth <= 600;
+                const bottomPadding = isMobile ? Math.round(window.innerHeight * 0.44) : 40;
+                
                 if (points.length > 1) {
                     const bounds = L.latLngBounds(points);
-                    map.fitBounds(bounds, { padding: [80, 80], maxZoom: 7 });
+                    map.fitBounds(bounds, {
+                        paddingTopLeft: [40, 20],
+                        paddingBottomRight: [20, bottomPadding],
+                        maxZoom: 7
+                    });
                 } else {
-                    map.setView([f.currentLat, f.currentLon], 6);
+                    panMapToFlight(f, true);
                 }
             }
         }
+        document.body.classList.toggle('drawer-active', !!selectedFlightId);
         updateDashboard(list);
 
         if (window.innerWidth <= 900 && id) {
@@ -1824,7 +1851,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 btnFollow.innerHTML = '🎯 Following';
                 const f = getActiveRouteList().find(item => item.id === selectedFlightId);
                 if (f && f.currentLat && f.currentLon) {
-                    map.panTo([f.currentLat, f.currentLon], { animate: true, duration: 0.8 });
+                    panMapToFlight(f, true);
                 }
             } else {
                 btnFollow.classList.remove('following');

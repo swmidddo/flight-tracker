@@ -1053,18 +1053,18 @@ body.mobile-optimized .plane-icon-div svg {
     position: absolute;
     bottom: 20px;
     left: 20px;
-    right: 20px;
-    background: var(--bg-glass);
+    width: 440px;
+    max-width: calc(100% - 40px);
+    background: rgba(10, 15, 26, 0.96);
     backdrop-filter: blur(24px);
     border: 1px solid var(--border-glass);
     border-radius: 16px;
-    padding: 20px 24px;
-    padding-bottom: calc(20px + env(safe-area-inset-bottom));
-    z-index: 900;
-    box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+    padding: 16px 20px;
+    z-index: 1100;
+    box-shadow: 0 16px 48px rgba(0,0,0,0.6);
     display: flex;
     flex-direction: column;
-    max-height: calc(100% - 110px);
+    max-height: calc(100vh - 120px);
     
     /* Hardware-accelerated slide up transition */
     transform: translateY(calc(100% + 40px));
@@ -1077,10 +1077,20 @@ body.mobile-optimized .plane-icon-div svg {
     visibility: visible;
 }
 
+.drawer-drag-pill {
+    display: none;
+    width: 36px;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.25);
+    border-radius: 2px;
+    margin: 0 auto 10px auto;
+}
+
 .drawer-content {
     flex: 1;
     overflow-y: auto;
     padding-right: 4px;
+    -webkit-overflow-scrolling: touch;
 }
 
 .drawer-header {
@@ -1088,19 +1098,28 @@ body.mobile-optimized .plane-icon-div svg {
     justify-content: space-between;
     align-items: center;
     border-bottom: 1px solid var(--border-glass);
-    padding-bottom: 12px;
-    margin-bottom: 16px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    gap: 8px;
 }
 
 .drawer-brand {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+}
+
+.drawer-brand-text {
+    min-width: 0;
+    overflow: hidden;
 }
 
 .carrier-logo {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
     border-radius: 50%;
     color: #fff;
     display: flex;
@@ -1108,50 +1127,56 @@ body.mobile-optimized .plane-icon-div svg {
     justify-content: center;
     font-family: var(--font-mono);
     font-weight: 700;
-    font-size: 0.85rem;
+    font-size: 0.82rem;
 }
 
 .flight-identity {
     font-family: var(--font-mono);
-    font-size: 1.15rem;
+    font-size: 1.1rem;
     font-weight: 700;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
 }
 
 .aircraft-reg {
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     color: var(--text-secondary);
-    background: rgba(255,255,255,0.04);
-    padding: 1px 6px;
+    background: rgba(255,255,255,0.06);
+    padding: 1px 5px;
     border-radius: 4px;
 }
 
 .aircraft-model {
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     color: var(--text-secondary);
-    margin-top: 2px;
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 170px;
 }
 
 .drawer-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    flex-shrink: 0;
 }
 
 .follow-drawer-btn, .share-drawer-btn {
     background: var(--bg-tint-heavy);
     border: 1px solid var(--border-glass);
     color: var(--text-secondary);
-    font-size: 0.72rem;
+    font-size: 0.7rem;
     font-weight: 600;
-    padding: 5px 10px;
+    padding: 5px 8px;
     border-radius: 6px;
     cursor: pointer;
     display: flex;
     align-items: center;
     gap: 4px;
+    white-space: nowrap;
     transition: all 0.2s ease;
 }
 
@@ -1168,15 +1193,23 @@ body.mobile-optimized .plane-icon-div svg {
 }
 
 .close-drawer-btn {
-    background: transparent;
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
     border: none;
     color: var(--text-muted);
-    font-size: 1.4rem;
+    font-size: 1.1rem;
     cursor: pointer;
+    transition: all 0.2s ease;
 }
 
 .close-drawer-btn:hover {
-    color: var(--text-primary);
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
 }
 
 /* Airport Hub Map Popup */
@@ -1908,14 +1941,39 @@ body.mobile-optimized .plane-icon-div svg {
         font-size: 0.85rem;
     }
     
+    .drawer-drag-pill {
+        display: block;
+    }
+
+    .aircraft-photo-container {
+        height: 110px;
+        margin-bottom: 10px;
+    }
+    
     .telemetry-drawer {
         bottom: 0;
         left: 0;
         right: 0;
-        border-radius: 16px 16px 0 0;
-        padding: 16px 20px calc(16px + env(safe-area-inset-bottom));
-        max-height: calc(100% - 90px);
+        width: 100% !important;
+        max-width: 100% !important;
+        border-radius: 20px 20px 0 0;
+        padding: 8px 14px calc(14px + env(safe-area-inset-bottom));
+        max-height: 42vh !important; /* Compact sheet: leaves top 58% of screen unobstructed for the map & aircraft */
+        background: #080c14 !important; /* Solid high-contrast dark background to eliminate map text bleedthrough */
+        border: 1px solid var(--border-glass);
+        border-bottom: none;
+        box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.85);
+        z-index: 1100;
         transform: translateY(calc(100% + 20px));
+    }
+
+    body.drawer-active .map-theme-control,
+    body.drawer-active .sidebar-toggle-btn,
+    body.drawer-active .map-overlay-stats {
+        opacity: 0 !important;
+        pointer-events: none !important;
+        transform: translateY(-8px);
+        transition: all 0.2s ease;
     }
 }
 
