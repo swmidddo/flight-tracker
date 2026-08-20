@@ -175,6 +175,68 @@ function fetchHexDBRoute(callsign) {
     });
 }
 
+// Fetch high-resolution real airframe photo from Wikimedia Commons
+function fetchAircraftPhoto(registration, airline = '', model = '') {
+    const queries = [];
+    if (registration && registration !== 'N/A' && !registration.startsWith('VH-VH')) {
+        queries.push(registration.trim());
+    }
+    if (airline && model) {
+        queries.push(`${airline} ${model}`);
+    } else if (model) {
+        queries.push(model);
+    }
+
+    if (queries.length === 0) {
+        return Promise.resolve(null);
+    }
+
+    const tryNextQuery = (index) => {
+        if (index >= queries.length) return Promise.resolve(null);
+        const q = queries[index];
+        const encoded = encodeURIComponent(q);
+        const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encoded}&gsrlimit=1&prop=imageinfo&iiprop=url&iiurlwidth=800&format=json`;
+        const options = {
+            headers: {
+                'User-Agent': 'AeroTrackPro/2.0 (Australian Flight Tracker)',
+                'Accept': 'application/json'
+            },
+            timeout: 3500
+        };
+
+        return new Promise((resolve) => {
+            https.get(url, options, (res) => {
+                let data = '';
+                res.on('data', chunk => { data += chunk; });
+                res.on('end', () => {
+                    if (res.statusCode === 200) {
+                        try {
+                            const parsed = JSON.parse(data);
+                            if (parsed.query && parsed.query.pages) {
+                                const pages = Object.values(parsed.query.pages);
+                                if (pages.length > 0 && pages[0].imageinfo && pages[0].imageinfo.length > 0) {
+                                    const info = pages[0].imageinfo[0];
+                                    return resolve({
+                                        url: info.thumburl || info.url,
+                                        title: (pages[0].title || '').replace(/^File:/, '')
+                                    });
+                                }
+                            }
+                        } catch (e) {}
+                    }
+                    resolve(null);
+                });
+            }).on('error', () => resolve(null))
+              .on('timeout', function() { this.destroy(); resolve(null); });
+        }).then(result => {
+            if (result) return result;
+            return tryNextQuery(index + 1);
+        });
+    };
+
+    return tryNextQuery(0);
+}
+
 const BOOKED_TEMPLATES = [
     { flightNo: 'QF401', airlineCode: 'QFA', origin: 'SYD', dest: 'MEL' },
     { flightNo: 'QF415', airlineCode: 'QFA', origin: 'BNE', dest: 'SYD' },
@@ -599,7 +661,7 @@ const server = http.createServer((req, res) => {
         Promise.all([
             hex ? fetchHexDBAircraft(hex) : Promise.resolve(null),
             callsign ? fetchHexDBRoute(callsign) : Promise.resolve(null)
-        ]).then(([hexData, routeData]) => {
+        ]).then(async ([hexData, routeData]) => {
             const resolvedReg = (hexData && hexData.Registration) ? hexData.Registration : reg;
             const resolvedManufacturer = (hexData && hexData.Manufacturer) ? hexData.Manufacturer : '';
             const resolvedType = (hexData && hexData.ICAOTypeCode) ? hexData.ICAOTypeCode : type;
@@ -610,6 +672,13 @@ const server = http.createServer((req, res) => {
             // Resolve rich aircraft technical specifications
             const specs = getAircraftSpecs ? getAircraftSpecs(resolvedType, resolvedModel) : null;
 
+            // Fetch aircraft photo from Wikimedia
+            const photoData = await fetchAircraftPhoto(
+                resolvedReg,
+                registeredOwners,
+                resolvedModel || (specs ? specs.name : resolvedType)
+            );
+
             const enrichedPayload = {
                 hex: hex || (hexData ? hexData.ModeS : ''),
                 registration: resolvedReg,
@@ -619,7 +688,9 @@ const server = http.createServer((req, res) => {
                 registeredOwners: registeredOwners || (operatorCode ? `Operator Code: ${operatorCode}` : 'Commercial Air Transport'),
                 operatorCode: operatorCode,
                 specs: specs,
-                route: routeData ? routeData.route : null
+                route: routeData ? routeData.route : null,
+                photo: photoData ? photoData.url : null,
+                photoTitle: photoData ? photoData.title : null
             };
 
             aircraftDetailsCache.set(cacheKey, {

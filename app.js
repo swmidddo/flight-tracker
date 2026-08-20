@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '7.5';
+    const APP_VERSION = '7.6';
     
     function checkForUpdates() {
         fetch('index.html?t=' + Date.now())
@@ -604,10 +604,19 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (trackPoints.length >= 2) {
+            let trailColor = flight.airlineColor || '#06b6d4';
+            if (flight.currentAlt >= 30000) {
+                trailColor = '#8b5cf6'; // High-altitude cruise (Violet/Purple)
+            } else if (flight.currentAlt >= 12000) {
+                trailColor = '#06b6d4'; // Mid-level sector (Electric Cyan)
+            } else if (flight.currentAlt > 0) {
+                trailColor = '#10b981'; // Low-level approach / climb (Emerald)
+            }
+
             routeSolidLine = L.polyline(trackPoints, {
-                color: flight.airlineColor,
+                color: trailColor,
                 weight: 3.5,
-                opacity: 0.85
+                opacity: 0.9
             }).addTo(map);
         }
     }
@@ -670,9 +679,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (['En Route', 'Climbing', 'Descending', 'Delayed'].includes(f.status) && f.currentAlt > 0) {
                     const altStr = f.currentAlt.toLocaleString();
                     const speedKmh = Math.round(f.currentSpeed * 1.852);
+                    let vsiIndicator = '';
+                    if (f.verticalRate > 150) {
+                        vsiIndicator = ' <span style="color: var(--cyan); font-size: 0.75rem; font-weight: 700;">▲</span>';
+                    } else if (f.verticalRate < -150) {
+                        vsiIndicator = ' <span style="color: var(--amber); font-size: 0.75rem; font-weight: 700;">▼</span>';
+                    }
                     telemetryLine = `
                         <div class="card-telemetry-row">
-                            <span>✈ Alt: <strong>${altStr} ft</strong></span>
+                            <span>✈ Alt: <strong>${altStr} ft${vsiIndicator}</strong></span>
                             <span>Speed: <strong>${f.currentSpeed} kts (${speedKmh} km/h)</strong></span>
                         </div>
                     `;
@@ -788,6 +803,26 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('telemetry-altitude').textContent = flight.status === 'Landed' ? '0 ft' : `${flight.currentAlt.toLocaleString()} ft`;
         document.getElementById('telemetry-speed').textContent = flight.status === 'Landed' ? '0 kts' : `${flight.currentSpeed} kts`;
         document.getElementById('telemetry-heading').textContent = `${Math.round(flight.currentHeading)}°`;
+        
+        // Vertical Speed Indicator (VSI)
+        const vsiEl = document.getElementById('telemetry-vsi');
+        if (vsiEl) {
+            const vRate = flight.verticalRate || 0;
+            if (flight.status === 'Landed') {
+                vsiEl.textContent = '― 0 fpm';
+                vsiEl.className = 'card-val text-muted';
+            } else if (vRate > 150) {
+                vsiEl.textContent = `▲ +${Math.round(vRate)} fpm`;
+                vsiEl.className = 'card-val text-cyan';
+            } else if (vRate < -150) {
+                vsiEl.textContent = `▼ ${Math.round(vRate)} fpm`;
+                vsiEl.className = 'card-val text-amber';
+            } else {
+                vsiEl.textContent = '― Level';
+                vsiEl.className = 'card-val text-muted';
+            }
+        }
+
         let distanceText = '--';
         if (flight.status === 'Landed') {
             distanceText = '0 km';
@@ -821,6 +856,21 @@ document.addEventListener('DOMContentLoaded', () => {
             delayEl.className = "status-val text-emerald";
         }
 
+        // Photo elements
+        const photoContainer = document.getElementById('telemetry-photo-container');
+        const photoImg = document.getElementById('telemetry-photo-img');
+        const photoTitle = document.getElementById('telemetry-photo-title');
+
+        const setPhotoView = (url, title) => {
+            if (url && photoContainer && photoImg) {
+                photoImg.src = url;
+                if (photoTitle) photoTitle.textContent = title || 'Live Airframe';
+                photoContainer.style.display = 'block';
+            } else if (photoContainer) {
+                photoContainer.style.display = 'none';
+            }
+        };
+
         // Populate Aircraft Specs & Registry Card using client cache to prevent tick swapping
         const cacheKey = `${flight.hex || ''}_${flight.callsign || flight.flightNo}_${flight.aircraftType}_${flight.registration || ''}`;
         const cachedEnriched = clientAircraftCache.get(cacheKey);
@@ -838,6 +888,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (cachedEnriched) {
             // Apply cached full details immediately without flickering
+            setPhotoView(cachedEnriched.photo, cachedEnriched.photoTitle);
+
             if (regEl) regEl.textContent = (cachedEnriched.registration && cachedEnriched.registration !== 'N/A') ? cachedEnriched.registration : (flight.registration || 'N/A');
             if (modelEl) modelEl.textContent = cachedEnriched.modelName ? (cachedEnriched.manufacturer ? `${cachedEnriched.manufacturer} ${cachedEnriched.modelName}` : cachedEnriched.modelName) : flight.aircraftType;
             if (hexEl) hexEl.textContent = cachedEnriched.hex ? `HEX: ${cachedEnriched.hex}` : (flight.hex ? `HEX: ${flight.hex}` : 'HEX: --');
@@ -852,6 +904,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (ceilingEl) ceilingEl.textContent = cachedEnriched.specs.serviceCeiling || '41,000 ft';
             }
         } else {
+            // Hide photo until retrieved
+            setPhotoView(null);
+
             // Display initial values while fetching
             if (regEl) regEl.textContent = flight.registration || 'N/A';
             if (modelEl) modelEl.textContent = flight.aircraftType;
@@ -876,6 +931,8 @@ document.addEventListener('DOMContentLoaded', () => {
                             // If user is currently viewing this flight, update the DOM smoothly
                             if (selectedFlightId === flight.id) {
                                 const d = resData.data;
+                                setPhotoView(d.photo, d.photoTitle);
+
                                 if (d.hex && hexEl) hexEl.textContent = `HEX: ${d.hex}`;
                                 if (d.registration && d.registration !== 'N/A' && regEl) regEl.textContent = d.registration;
                                 if (d.modelName && modelEl) modelEl.textContent = d.manufacturer ? `${d.manufacturer} ${d.modelName}` : d.modelName;
@@ -1656,6 +1713,40 @@ document.addEventListener('DOMContentLoaded', () => {
         selectedFlightId = null;
         updateDashboard(getActiveRouteList());
     });
+
+    // Lightbox modal event handlers for aircraft photos
+    const photoContainer = document.getElementById('telemetry-photo-container');
+    const photoLightbox = document.getElementById('photo-lightbox');
+    const lightboxImg = document.getElementById('lightbox-img');
+    const lightboxCaption = document.getElementById('lightbox-caption');
+    const btnCloseLightbox = document.getElementById('btn-close-lightbox');
+
+    if (photoContainer && photoLightbox) {
+        photoContainer.addEventListener('click', () => {
+            const photoImg = document.getElementById('telemetry-photo-img');
+            const photoTitle = document.getElementById('telemetry-photo-title');
+            if (photoImg && photoImg.src && photoImg.src.startsWith('http')) {
+                lightboxImg.src = photoImg.src;
+                lightboxCaption.textContent = photoTitle ? photoTitle.textContent : 'Aircraft Photo';
+                photoLightbox.style.display = 'flex';
+            }
+        });
+    }
+
+    if (photoLightbox) {
+        const closeLightbox = () => { photoLightbox.style.display = 'none'; };
+        if (btnCloseLightbox) btnCloseLightbox.addEventListener('click', closeLightbox);
+        photoLightbox.addEventListener('click', (e) => {
+            if (e.target === photoLightbox || (e.target && e.target.classList.contains('lightbox-backdrop'))) {
+                closeLightbox();
+            }
+        });
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && photoLightbox.style.display === 'flex') {
+                closeLightbox();
+            }
+        });
+    }
 
     document.getElementById('btn-clear-airport-filter').addEventListener('click', () => {
         selectedAirportCode = null;

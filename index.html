@@ -21,7 +21,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
     
     <!-- Custom CSS styling -->
-    <link rel="stylesheet" href="style.css?v=7.5">
+    <link rel="stylesheet" href="style.css?v=7.6">
 </head>
 <body>
 
@@ -30,7 +30,7 @@
     <!-- Main Container -->
     <div class="app-body">
         
-        <!-- Left Map Area -->
+        <!-- Main Map Area (Full Left/Center) -->
         <div class="map-viewport">
             <div id="map"></div>
 
@@ -88,6 +88,16 @@
                 </div>
 
                 <div class="drawer-content">
+                    <!-- Real Aircraft Airframe Photo -->
+                    <div id="telemetry-photo-container" class="aircraft-photo-container" style="display: none;">
+                        <img id="telemetry-photo-img" class="aircraft-photo-img" src="" alt="Aircraft Photo" />
+                        <div class="photo-overlay-badge">
+                            <span class="photo-icon">📷</span>
+                            <span id="telemetry-photo-title" class="photo-title">Live Airframe</span>
+                            <button id="btn-expand-photo" class="expand-photo-btn" title="View Full Photo">🔍 Expand</button>
+                        </div>
+                    </div>
+
                     <div class="route-banner">
                         <div class="banner-origin">
                             <span id="telemetry-origin-code" class="airport-code">SYD</span>
@@ -112,7 +122,7 @@
                         </div>
                     </div>
 
-                    <!-- Grid metrics -->
+                    <!-- Grid metrics with Vertical Speed (VSI) -->
                     <div class="metrics-grid">
                         <div class="metric-card">
                             <span class="card-label">Altitude</span>
@@ -121,6 +131,10 @@
                         <div class="metric-card">
                             <span class="card-label">Speed</span>
                             <strong id="telemetry-speed" class="card-val">445 kts</strong>
+                        </div>
+                        <div class="metric-card">
+                            <span class="card-label">V. Speed (VSI)</span>
+                            <strong id="telemetry-vsi" class="card-val text-cyan">― Level</strong>
                         </div>
                         <div class="metric-card">
                             <span class="card-label">Heading</span>
@@ -313,19 +327,29 @@
             <!-- Sidebar Footer with Version Info -->
             <div class="sidebar-footer">
                 <span>AeroTrack Pro © 2026</span>
-                <span id="app-version-display" class="version-label">v7.5</span>
+                <span id="app-version-display" class="version-label">v7.6</span>
             </div>
         </div>
 
+    </div>
+
+    <!-- Aircraft Photo Lightbox Modal -->
+    <div id="photo-lightbox" class="photo-lightbox-modal" style="display: none;">
+        <div class="lightbox-backdrop"></div>
+        <div class="lightbox-content">
+            <button id="btn-close-lightbox" class="close-lightbox-btn" title="Close Preview">&times;</button>
+            <img id="lightbox-img" class="lightbox-img" src="" alt="Aircraft High-Resolution" />
+            <div id="lightbox-caption" class="lightbox-caption"></div>
+        </div>
     </div>
 
     <!-- Leaflet JS Library CDN -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
     <!-- Application modules -->
-    <script src="airports.js?v=7.5"></script>
-    <script src="airlines.js?v=7.5"></script>
-    <script src="simulator.js?v=7.5"></script>
-    <script src="app.js?v=7.5"></script>
+    <script src="airports.js?v=7.6"></script>
+    <script src="airlines.js?v=7.6"></script>
+    <script src="simulator.js?v=7.6"></script>
+    <script src="app.js?v=7.6"></script>
 </body>
 </html>
