@@ -1406,6 +1406,80 @@ body.mobile-optimized .plane-icon-div svg {
     transition: width 0.3s ease;
 }
 
+.progress-sub-info {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 6px;
+    font-size: 0.72rem;
+}
+
+.eta-countdown-badge {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--cyan);
+    background: rgba(6, 182, 212, 0.12);
+    border: 1px solid rgba(6, 182, 212, 0.3);
+    padding: 2px 7px;
+    border-radius: 4px;
+    letter-spacing: 0.2px;
+}
+
+.total-dist-badge {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    color: var(--text-muted);
+}
+
+.metric-card-interactive {
+    cursor: pointer;
+    position: relative;
+    user-select: none;
+    transition: border-color 0.2s ease, background 0.2s ease, transform 0.1s ease;
+}
+
+.metric-card-interactive:hover {
+    border-color: var(--cyan);
+    background: rgba(6, 182, 212, 0.08);
+}
+
+.metric-card-interactive:active {
+    transform: scale(0.98);
+}
+
+.unit-toggle-hint {
+    font-size: 0.68rem;
+    color: var(--cyan);
+    margin-left: 2px;
+    opacity: 0.75;
+}
+
+.delay-reason-text {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    margin-top: 3px;
+    font-style: italic;
+}
+
+.text-orange {
+    color: #f97316 !important;
+}
+
+.text-rose {
+    color: #f43f5e !important;
+}
+
+.eta-pill {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+    color: var(--cyan);
+    background: rgba(6, 182, 212, 0.12);
+    padding: 1px 5px;
+    border-radius: 3px;
+    margin-left: 4px;
+}
+
 /* Real Aircraft Airframe Photo Showcase */
 .aircraft-photo-container {
     position: relative;

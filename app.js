@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '7.8';
+    const APP_VERSION = '7.9';
     
     function checkForUpdates() {
         fetch('index.html?t=' + Date.now())
@@ -211,6 +211,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let mobileOptimized = safeStorage.getItem('pref_mobileOptimized', 'false') === 'true';
     let weatherRadarActive = safeStorage.getItem('pref_weatherRadarActive', 'false') === 'true';
     let altitudeColorMode = safeStorage.getItem('pref_altitudeColorMode', 'false') === 'true';
+    let useNauticalUnits = safeStorage.getItem('pref_useNauticalUnits', 'false') === 'true';
     let isFollowingAircraft = false;
     let weatherRadarLayer = null;
     let fetchFailCount = 0;
@@ -719,6 +720,55 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function getDelayDetails(delayMinutes) {
+        if (!delayMinutes || delayMinutes <= 0) {
+            return {
+                text: 'On Time',
+                className: 'text-emerald',
+                tier: 'ontime',
+                reason: null
+            };
+        }
+        if (delayMinutes <= 20) {
+            return {
+                text: `Minor Delay (+${delayMinutes}m)`,
+                className: 'text-amber',
+                tier: 'minor',
+                reason: 'Air Traffic Flow Control / Gate Hold'
+            };
+        }
+        if (delayMinutes <= 60) {
+            return {
+                text: `Moderate Delay (+${delayMinutes}m)`,
+                className: 'text-orange',
+                tier: 'moderate',
+                reason: 'Sector Congestion / Turnaround Delay'
+            };
+        }
+        return {
+            text: `Severe Delay (+${delayMinutes}m)`,
+            className: 'text-rose',
+            tier: 'severe',
+            reason: 'Adverse Weather / Runway Reduction'
+        };
+    }
+
+    function formatCountdown(ms) {
+        if (ms <= 0) return 'Arrived';
+        const totalSec = Math.floor(ms / 1000);
+        const hours = Math.floor(totalSec / 3600);
+        const minutes = Math.floor((totalSec % 3600) / 60);
+        const seconds = totalSec % 60;
+        
+        if (hours > 0) {
+            return `${hours}h ${minutes}m ${seconds}s`;
+        }
+        if (minutes > 0) {
+            return `${minutes}m ${seconds}s`;
+        }
+        return `${seconds}s`;
+    }
+
     // 7. Sidebar dashboard updates
     function updateSidebar(flights) {
         const board = document.getElementById('flights-board');
@@ -765,8 +815,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 const arrTime = arrPrefix + arrDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                 
                 let delayText = '';
+                const delayInfo = getDelayDetails(f.delayMinutes);
                 if (f.delayMinutes > 0) {
-                    delayText = `<span style="color: var(--amber); font-weight: 700; margin-left: 5px;">(+${f.delayMinutes}m)</span>`;
+                    delayText = `<span class="${delayInfo.className}" style="font-weight: 700; margin-left: 4px;">(+${f.delayMinutes}m)</span>`;
+                }
+
+                let etaPill = '';
+                if (['En Route', 'Climbing', 'Descending', 'Delayed'].includes(f.status)) {
+                    const adjustedArrTime = new Date(f.arrivalTime).getTime() + (f.delayMinutes * 60 * 1000);
+                    const remainingMs = Math.max(0, adjustedArrTime - Date.now());
+                    const remainingMins = Math.round(remainingMs / 60000);
+                    if (remainingMins > 0) {
+                        etaPill = `<span class="eta-pill">⏳ ${remainingMins}m left</span>`;
+                    }
                 }
 
                 const carrierCode = (f.flightNo || '??').substring(0, 2).toUpperCase();
@@ -777,6 +838,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (['En Route', 'Climbing', 'Descending', 'Delayed'].includes(f.status) && f.currentAlt > 0) {
                     const altStr = f.currentAlt.toLocaleString();
                     const speedKmh = Math.round(f.currentSpeed * 1.852);
+                    const speedDisplay = useNauticalUnits ? `${f.currentSpeed} kts` : `${f.currentSpeed} kts (${speedKmh} km/h)`;
                     let vsiIndicator = '';
                     if (f.verticalRate > 150) {
                         vsiIndicator = ' <span style="color: var(--cyan); font-size: 0.75rem; font-weight: 700;">▲</span>';
@@ -786,7 +848,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     telemetryLine = `
                         <div class="card-telemetry-row">
                             <span>✈ Alt: <strong>${altStr} ft${vsiIndicator}</strong></span>
-                            <span>Speed: <strong>${f.currentSpeed} kts (${speedKmh} km/h)</strong></span>
+                            <span>Speed: <strong>${speedDisplay}</strong></span>
                         </div>
                     `;
                 }
@@ -810,7 +872,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             </div>
                         </div>
                         <div class="card-bottom">
-                            <span class="card-schedule">${depTime} ➔ ${arrTime}${delayText}</span>
+                            <span class="card-schedule">${depTime} ➔ ${arrTime}${delayText}${etaPill}</span>
                             <span class="status-tag ${badgeClass}">${f.status}</span>
                         </div>
                         ${telemetryLine}
@@ -912,8 +974,52 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('telemetry-percent').textContent = `${percent}%`;
         document.getElementById('telemetry-progress-fill').style.width = `${percent}%`;
 
+        // Live ETA Countdown & Total Distance calculation
+        const etaCountdownEl = document.getElementById('telemetry-eta-countdown');
+        const totalDistEl = document.getElementById('telemetry-total-dist');
+        
+        let totalDistKm = 0;
+        if (flight.origin && flight.origin.lat !== null && flight.dest && flight.dest.lat !== null) {
+            totalDistKm = Math.round(simulator.getGreatCircleDistance(
+                flight.origin.lat, flight.origin.lon,
+                flight.dest.lat, flight.dest.lon
+            ));
+        }
+
+        let distLeftKm = 0;
+        if (flight.status === 'Landed') {
+            distLeftKm = 0;
+            if (etaCountdownEl) {
+                etaCountdownEl.textContent = '🏁 Arrived';
+                etaCountdownEl.className = 'eta-countdown-badge text-emerald';
+            }
+        } else {
+            if (flight.dest && flight.dest.lat !== null && flight.dest.lon !== null) {
+                distLeftKm = Math.round(simulator.getGreatCircleDistance(
+                    flight.currentLat, flight.currentLon,
+                    flight.dest.lat, flight.dest.lon
+                ));
+            }
+            if (etaCountdownEl) {
+                const adjustedArrTime = new Date(flight.arrivalTime).getTime() + (flight.delayMinutes * 60 * 1000);
+                const remainingMs = adjustedArrTime - Date.now();
+                if (remainingMs <= 0) {
+                    etaCountdownEl.textContent = '⏳ Approaching Runway';
+                    etaCountdownEl.className = 'eta-countdown-badge text-cyan';
+                } else {
+                    etaCountdownEl.textContent = `⏳ ETA: ${formatCountdown(remainingMs)}`;
+                    etaCountdownEl.className = 'eta-countdown-badge';
+                }
+            }
+        }
+
         document.getElementById('telemetry-altitude').textContent = flight.status === 'Landed' ? '0 ft' : `${flight.currentAlt.toLocaleString()} ft`;
-        document.getElementById('telemetry-speed').textContent = flight.status === 'Landed' ? '0 kts' : `${flight.currentSpeed} kts`;
+        
+        // Speed with Unit Toggle
+        const speedKmh = Math.round(flight.currentSpeed * 1.852);
+        const speedDisplay = flight.status === 'Landed' ? (useNauticalUnits ? '0 kts' : '0 km/h') : (useNauticalUnits ? `${flight.currentSpeed} kts` : `${speedKmh} km/h`);
+        document.getElementById('telemetry-speed').textContent = speedDisplay;
+        
         document.getElementById('telemetry-heading').textContent = `${Math.round(flight.currentHeading)}°`;
         
         // Vertical Speed Indicator (VSI)
@@ -935,19 +1041,16 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        let distanceText = '--';
-        if (flight.status === 'Landed') {
-            distanceText = '0 km';
-        } else if (flight.dest && flight.dest.lat !== null && flight.dest.lon !== null) {
-            const distLeft = Math.round(simulator.getGreatCircleDistance(
-                flight.currentLat,
-                flight.currentLon,
-                flight.dest.lat,
-                flight.dest.lon
-            ));
-            distanceText = `${distLeft.toLocaleString()} km`;
+        // Distance with Unit Toggle
+        if (useNauticalUnits) {
+            const distLeftNM = Math.round(distLeftKm * 0.539957);
+            const totalNM = Math.round(totalDistKm * 0.539957);
+            document.getElementById('telemetry-distance').textContent = flight.status === 'Landed' ? '0 NM' : `${distLeftNM.toLocaleString()} NM`;
+            if (totalDistEl) totalDistEl.textContent = totalNM > 0 ? `Total: ${totalNM.toLocaleString()} NM` : '';
+        } else {
+            document.getElementById('telemetry-distance').textContent = flight.status === 'Landed' ? '0 km' : `${distLeftKm.toLocaleString()} km`;
+            if (totalDistEl) totalDistEl.textContent = totalDistKm > 0 ? `Total: ${totalDistKm.toLocaleString()} km` : '';
         }
-        document.getElementById('telemetry-distance').textContent = distanceText;
 
         const statusEl = document.getElementById('telemetry-status-text');
         statusEl.textContent = flight.status;
@@ -956,16 +1059,26 @@ document.addEventListener('DOMContentLoaded', () => {
         else if (flight.status === 'Delayed') statusEl.classList.add('text-amber');
         else statusEl.classList.add('text-cyan');
 
+        // Multi-tier Delay formatting & Reason display
+        const delayInfo = getDelayDetails(flight.delayMinutes);
         const delayEl = document.getElementById('telemetry-delay-text');
+        const delayReasonEl = document.getElementById('telemetry-delay-reason');
+        
         if (flight.status === 'Landed') {
             delayEl.textContent = 'Arrived';
             delayEl.className = "status-val text-emerald";
-        } else if (flight.delayMinutes > 0) {
-            delayEl.textContent = `Delayed +${flight.delayMinutes}m`;
-            delayEl.className = "status-val text-amber";
+            if (delayReasonEl) delayReasonEl.style.display = 'none';
         } else {
-            delayEl.textContent = 'On Time';
-            delayEl.className = "status-val text-emerald";
+            delayEl.textContent = delayInfo.text;
+            delayEl.className = `status-val ${delayInfo.className}`;
+            if (delayReasonEl) {
+                if (delayInfo.reason) {
+                    delayReasonEl.textContent = `Est. Cause: ${delayInfo.reason}`;
+                    delayReasonEl.style.display = 'block';
+                } else {
+                    delayReasonEl.style.display = 'none';
+                }
+            }
         }
 
         // Photo elements
@@ -1704,6 +1817,7 @@ document.addEventListener('DOMContentLoaded', () => {
         localStorage.setItem('pref_mobileOptimized', mobileOptimized);
         localStorage.setItem('pref_weatherRadarActive', weatherRadarLayer !== null);
         localStorage.setItem('pref_altitudeColorMode', altitudeColorMode);
+        localStorage.setItem('pref_useNauticalUnits', useNauticalUnits);
     }
 
     function setWeatherRadarState(active) {
@@ -1904,6 +2018,46 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
+
+    // Interactive Metric Card Unit Toggles (Speed & Distance)
+    const metricSpeedCard = document.getElementById('metric-speed-card');
+    const metricDistCard = document.getElementById('metric-dist-card');
+
+    const toggleMetricUnits = () => {
+        useNauticalUnits = !useNauticalUnits;
+        savePreferences();
+        updateTelemetryDrawer(getActiveRouteList());
+        updateSidebar(getActiveRouteList());
+    };
+
+    if (metricSpeedCard) metricSpeedCard.addEventListener('click', toggleMetricUnits);
+    if (metricDistCard) metricDistCard.addEventListener('click', toggleMetricUnits);
+
+    // Live 1-second interval ticker for ETA countdown clock
+    setInterval(() => {
+        if (!selectedFlightId) return;
+        const etaCountdownEl = document.getElementById('telemetry-eta-countdown');
+        if (!etaCountdownEl) return;
+        const flights = getActiveRouteList();
+        const flight = flights.find(f => f.id === selectedFlightId);
+        if (!flight) return;
+
+        if (flight.status === 'Landed') {
+            etaCountdownEl.textContent = '🏁 Arrived';
+            etaCountdownEl.className = 'eta-countdown-badge text-emerald';
+            return;
+        }
+
+        const adjustedArrTime = new Date(flight.arrivalTime).getTime() + (flight.delayMinutes * 60 * 1000);
+        const remainingMs = adjustedArrTime - Date.now();
+        if (remainingMs <= 0) {
+            etaCountdownEl.textContent = '⏳ Approaching Runway';
+            etaCountdownEl.className = 'eta-countdown-badge text-cyan';
+        } else {
+            etaCountdownEl.textContent = `⏳ ETA: ${formatCountdown(remainingMs)}`;
+            etaCountdownEl.className = 'eta-countdown-badge';
+        }
+    }, 1000);
 
     document.getElementById('btn-clear-airport-filter').addEventListener('click', () => {
         selectedAirportCode = null;

@@ -21,7 +21,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
     
     <!-- Custom CSS styling -->
-    <link rel="stylesheet" href="style.css?v=7.8">
+    <link rel="stylesheet" href="style.css?v=7.9">
 </head>
 <body>
 
@@ -113,7 +113,7 @@
                         </div>
                     </div>
 
-                    <!-- Progress bar -->
+                    <!-- Progress bar with live ETA countdown -->
                     <div class="progress-wrap">
                         <div class="progress-labels">
                             <span id="telemetry-dep-time" class="time">07:00</span>
@@ -123,16 +123,20 @@
                         <div class="progress-track">
                             <div id="telemetry-progress-fill" class="progress-fill"></div>
                         </div>
+                        <div class="progress-sub-info">
+                            <span id="telemetry-eta-countdown" class="eta-countdown-badge">⏳ ETA: calculating...</span>
+                            <span id="telemetry-total-dist" class="total-dist-badge">Total: --</span>
+                        </div>
                     </div>
 
-                    <!-- Grid metrics with Vertical Speed (VSI) -->
+                    <!-- Grid metrics with Vertical Speed (VSI) and Unit Toggles -->
                     <div class="metrics-grid">
                         <div class="metric-card">
                             <span class="card-label">Altitude</span>
                             <strong id="telemetry-altitude" class="card-val">34,000 ft</strong>
                         </div>
-                        <div class="metric-card">
-                            <span class="card-label">Speed</span>
+                        <div id="metric-speed-card" class="metric-card metric-card-interactive" title="Click to toggle Kts / Km/h">
+                            <span class="card-label">Speed <small class="unit-toggle-hint">⇄</small></span>
                             <strong id="telemetry-speed" class="card-val">445 kts</strong>
                         </div>
                         <div class="metric-card">
@@ -143,8 +147,8 @@
                             <span class="card-label">Heading</span>
                             <strong id="telemetry-heading" class="card-val">220°</strong>
                         </div>
-                        <div class="metric-card">
-                            <span class="card-label">Dist Left</span>
+                        <div id="metric-dist-card" class="metric-card metric-card-interactive" title="Click to toggle Km / NM">
+                            <span class="card-label">Dist Left <small class="unit-toggle-hint">⇄</small></span>
                             <strong id="telemetry-distance" class="card-val">706 km</strong>
                         </div>
                     </div>
@@ -157,6 +161,7 @@
                         <div class="status-col">
                             <span class="card-label">Schedule Info</span>
                             <strong id="telemetry-delay-text" class="status-val text-emerald">On Time</strong>
+                            <div id="telemetry-delay-reason" class="delay-reason-text" style="display: none;"></div>
                         </div>
                     </div>
 
@@ -330,7 +335,7 @@
             <!-- Sidebar Footer with Version Info -->
             <div class="sidebar-footer">
                 <span>AeroTrack Pro © 2026</span>
-                <span id="app-version-display" class="version-label">v7.8</span>
+                <span id="app-version-display" class="version-label">v7.9</span>
             </div>
         </div>
 
@@ -350,9 +355,9 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
     <!-- Application modules -->
-    <script src="airports.js?v=7.8"></script>
-    <script src="airlines.js?v=7.8"></script>
-    <script src="simulator.js?v=7.8"></script>
-    <script src="app.js?v=7.8"></script>
+    <script src="airports.js?v=7.9"></script>
+    <script src="airlines.js?v=7.9"></script>
+    <script src="simulator.js?v=7.9"></script>
+    <script src="app.js?v=7.9"></script>
 </body>
 </html>
