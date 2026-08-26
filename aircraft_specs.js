@@ -594,4 +594,7 @@ if (typeof module !== 'undefined' && module.exports) {
         AIRCRAFT_SPECS_DB,
         getAircraftSpecs
     };
+} else if (typeof window !== 'undefined') {
+    window.AIRCRAFT_SPECS_DB = AIRCRAFT_SPECS_DB;
+    window.getAircraftSpecs = getAircraftSpecs;
 }

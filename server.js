@@ -97,6 +97,9 @@ function fetchFlightRadar24Data() {
             });
         }).on('error', (err) => {
             reject(err);
+        }).on('timeout', function() {
+            this.destroy();
+            reject(new Error("FlightRadar24 request timed out"));
         });
     });
 }
@@ -697,6 +700,11 @@ const server = http.createServer((req, res) => {
                 data: enrichedPayload,
                 timestamp: now
             });
+
+            if (aircraftDetailsCache.size > 2000) {
+                const oldest = aircraftDetailsCache.keys().next().value;
+                aircraftDetailsCache.delete(oldest);
+            }
 
             res.writeHead(200, {
                 'Content-Type': 'application/json',

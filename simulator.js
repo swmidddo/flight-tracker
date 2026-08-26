@@ -259,20 +259,24 @@ class FlightSimulator {
             const f = p / 0.12;
             flight.currentAlt = Math.round(flight.maxAltitude * f);
             flight.currentSpeed = Math.round(160 + (flight.maxSpeed - 160) * f);
+            flight.verticalRate = Math.round(1800 + Math.sin(p * 50) * 400); // +1400 to +2200 fpm
         } else if (p >= 0.12 && p < 0.88) {
             // Cruise
             flight.currentAlt = flight.maxAltitude;
             flight.currentSpeed = flight.maxSpeed + Math.round(Math.sin(p * 200) * 6); // small oscillation
+            flight.verticalRate = 0; // Level flight
         } else if (p >= 0.88 && p < 0.98) {
             // Descent
             const f = (p - 0.88) / 0.10;
             flight.currentAlt = Math.round(flight.maxAltitude * (1 - f) + 1500 * f);
             flight.currentSpeed = Math.round(flight.maxSpeed * (1 - f) + 175 * f);
+            flight.verticalRate = -Math.round(1500 + Math.cos(p * 50) * 300); // -1200 to -1800 fpm
         } else {
             // Approach/Landing
             const f = (p - 0.98) / 0.02;
             flight.currentAlt = Math.round(1500 * (1 - f));
             flight.currentSpeed = Math.round(175 * (1 - f));
+            flight.verticalRate = -Math.round(600 * (1 - f)); // Final descent flare
         }
     }
 

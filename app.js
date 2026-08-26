@@ -884,14 +884,20 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         }
         const scrollPos = board ? board.scrollTop : 0;
-        if (board) board.innerHTML = cardsHtml;
-        if (board) board.scrollTop = scrollPos;
-
-        document.querySelectorAll('.flight-card').forEach(card => {
-            card.addEventListener('click', () => {
-                selectFlight(card.dataset.id);
-            });
-        });
+        if (board) {
+            board.innerHTML = cardsHtml;
+            board.scrollTop = scrollPos;
+            
+            if (!board._hasDelegatedListener) {
+                board._hasDelegatedListener = true;
+                board.addEventListener('click', (e) => {
+                    const card = e.target.closest('.flight-card');
+                    if (card && card.dataset.id) {
+                        selectFlight(card.dataset.id);
+                    }
+                });
+            }
+        }
     }
 
     // 8. General Stat Counters
@@ -1132,11 +1138,22 @@ document.addEventListener('DOMContentLoaded', () => {
             // Hide photo until retrieved
             setPhotoView(null);
 
-            // Display initial values while fetching
+            // Display initial specs from client database if available while fetching
+            const instantSpecs = (typeof window.getAircraftSpecs === 'function') ? window.getAircraftSpecs(flight.aircraftType, '') : null;
+
             if (regEl) regEl.textContent = flight.registration || 'N/A';
-            if (modelEl) modelEl.textContent = flight.aircraftType;
+            if (modelEl) modelEl.textContent = instantSpecs ? `${instantSpecs.manufacturer} ${instantSpecs.name}` : flight.aircraftType;
             if (hexEl) hexEl.textContent = flight.hex ? `HEX: ${flight.hex}` : 'HEX: --';
             if (ownerEl) ownerEl.textContent = flight.airline || 'Commercial Air Transport';
+
+            if (instantSpecs) {
+                if (classEl) classEl.textContent = instantSpecs.category || 'Commercial Aircraft';
+                if (capEl) capEl.textContent = instantSpecs.capacity || 'Variable';
+                if (engEl) engEl.textContent = instantSpecs.engines || 'Turbofan / Turboprop';
+                if (speedEl) speedEl.textContent = instantSpecs.cruiseSpeed || 'Standard Cruise';
+                if (rangeEl) rangeEl.textContent = instantSpecs.maxRange || 'Standard Range';
+                if (ceilingEl) ceilingEl.textContent = instantSpecs.serviceCeiling || '41,000 ft';
+            }
 
             // Query server aircraft details endpoint once
             if (!pendingEnrichmentRequests.has(cacheKey)) {
@@ -1153,6 +1170,12 @@ document.addEventListener('DOMContentLoaded', () => {
                         pendingEnrichmentRequests.delete(cacheKey);
                         if (resData && resData.success && resData.data) {
                             clientAircraftCache.set(cacheKey, resData.data);
+                            // Cap cache to prevent memory buildup
+                            if (clientAircraftCache.size > 300) {
+                                const oldest = clientAircraftCache.keys().next().value;
+                                clientAircraftCache.delete(oldest);
+                            }
+
                             // If user is currently viewing this flight, update the DOM smoothly
                             if (selectedFlightId === flight.id) {
                                 const d = resData.data;
