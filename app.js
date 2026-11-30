@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '8.0';
+    const APP_VERSION = '8.1';
 
     function compareVersions(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
@@ -268,10 +268,226 @@ document.addEventListener('DOMContentLoaded', () => {
     let weatherRadarActive = safeStorage.getItem('pref_weatherRadarActive', 'false') === 'true';
     let altitudeColorMode = safeStorage.getItem('pref_altitudeColorMode', 'false') === 'true';
     let useNauticalUnits = safeStorage.getItem('pref_useNauticalUnits', 'false') === 'true';
+    let watchlistOnly = safeStorage.getItem('pref_watchlistOnly', 'false') === 'true';
+    let alertsEnabled = safeStorage.getItem('pref_alertsEnabled', 'false') === 'true';
     let isFollowingAircraft = false;
     let weatherRadarLayer = null;
     let weatherRadarRequestId = 0;
     let fetchFailCount = 0;
+
+    // My Flights Watchlist (persisted by uppercase flight number)
+    const pinnedFlights = new Set();
+    try {
+        const rawPinned = safeStorage.getItem('pref_pinnedFlights', '[]');
+        const parsedPinned = JSON.parse(rawPinned);
+        if (Array.isArray(parsedPinned)) {
+            parsedPinned.slice(0, 50).forEach(code => {
+                if (typeof code === 'string' && code.trim()) {
+                    pinnedFlights.add(code.trim().toUpperCase());
+                }
+            });
+        }
+    } catch (e) {
+        // ignore corrupted storage
+    }
+    const pinnedFlightStates = new Map();
+
+    function normalizeFlightKey(flightNo) {
+        return (flightNo || '').trim().toUpperCase();
+    }
+
+    function isFlightPinned(flight) {
+        if (!flight || pinnedFlights.size === 0) return false;
+        return pinnedFlights.has(normalizeFlightKey(flight.flightNo));
+    }
+
+    function savePinnedFlights() {
+        safeStorage.setItem('pref_pinnedFlights', JSON.stringify(Array.from(pinnedFlights)));
+    }
+
+    function showWatchlistToast(title, message, tone = 'amber', flightId = null) {
+        const container = document.getElementById('watchlist-toast-container');
+        if (!container) return;
+
+        // Keep stack compact (max 3 toasts)
+        while (container.children.length >= 3) {
+            container.removeChild(container.firstChild);
+        }
+
+        const toast = document.createElement('div');
+        toast.className = `watchlist-toast toast-${tone}`;
+        toast.innerHTML = `
+            <div class="watchlist-toast-body">
+                <span class="watchlist-toast-title">${escapeHtml(title)}</span>
+                <span class="watchlist-toast-msg">${escapeHtml(message)}</span>
+            </div>
+            <button type="button" class="watchlist-toast-close" title="Dismiss">&times;</button>
+        `;
+
+        const dismiss = () => {
+            if (!toast.parentNode) return;
+            toast.style.opacity = '0';
+            toast.style.transform = 'translateY(-8px)';
+            setTimeout(() => {
+                if (toast.parentNode) toast.parentNode.removeChild(toast);
+            }, 220);
+        };
+
+        const closeBtn = toast.querySelector('.watchlist-toast-close');
+        if (closeBtn) {
+            closeBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                dismiss();
+            });
+        }
+
+        if (flightId) {
+            toast.addEventListener('click', () => {
+                selectFlight(flightId);
+                dismiss();
+            });
+        }
+
+        container.appendChild(toast);
+        setTimeout(dismiss, 7000);
+    }
+
+    function sendBrowserNotification(title, body) {
+        if (!alertsEnabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+        try {
+            new Notification(title, {
+                body: body,
+                icon: 'icon-192.png'
+            });
+        } catch (e) {
+            // ignore notification errors in restricted contexts
+        }
+    }
+
+    function updateWatchlistUI() {
+        const count = pinnedFlights.size;
+        const toggleBtn = document.getElementById('btn-toggle-watchlist');
+        if (toggleBtn) {
+            toggleBtn.classList.toggle('active', watchlistOnly);
+            toggleBtn.innerHTML = count > 0
+                ? `<span>⭐ My Flights (${count})</span>`
+                : `<span>⭐ My Flights</span>`;
+        }
+
+        const bar = document.getElementById('watchlist-bar');
+        const barCount = document.getElementById('watchlist-bar-count');
+        if (bar && barCount) {
+            if (count > 0) {
+                bar.style.display = 'flex';
+                barCount.textContent = `Watching ${count} flight${count === 1 ? '' : 's'}`;
+            } else {
+                bar.style.display = 'none';
+            }
+        }
+
+        const alertBtn = document.getElementById('btn-toggle-alerts');
+        if (alertBtn) {
+            const pushActive = alertsEnabled && (typeof Notification === 'undefined' || Notification.permission === 'granted');
+            alertBtn.classList.toggle('active', pushActive);
+            alertBtn.textContent = pushActive ? '🔔 Push On' : '🔔 Push Off';
+        }
+    }
+
+    function togglePinFlight(flightNo, flightObj = null) {
+        const key = normalizeFlightKey(flightNo);
+        if (!key) return;
+
+        if (pinnedFlights.has(key)) {
+            pinnedFlights.delete(key);
+            pinnedFlightStates.delete(key);
+            if (pinnedFlights.size === 0 && watchlistOnly) {
+                watchlistOnly = false;
+            }
+            showWatchlistToast(`☆ Unpinned ${key}`, 'Removed from My Flights watchlist.', 'amber');
+        } else {
+            if (pinnedFlights.size >= 50) {
+                const oldest = pinnedFlights.values().next().value;
+                pinnedFlights.delete(oldest);
+                pinnedFlightStates.delete(oldest);
+            }
+            pinnedFlights.add(key);
+            if (flightObj) {
+                pinnedFlightStates.set(key, {
+                    status: flightObj.status,
+                    delayMinutes: flightObj.delayMinutes || 0
+                });
+            }
+            showWatchlistToast(`★ Pinned ${key}`, 'Added to My Flights — milestone alerts active.', 'amber', flightObj ? flightObj.id : null);
+        }
+
+        savePinnedFlights();
+        savePreferences();
+        updateWatchlistUI();
+        updateDashboard(getActiveRouteList());
+    }
+
+    function evaluateWatchlistAlerts(flights) {
+        if (pinnedFlights.size === 0 || !flights || flights.length === 0) return;
+
+        for (let i = 0; i < flights.length; i++) {
+            const f = flights[i];
+            const key = normalizeFlightKey(f.flightNo);
+            if (!pinnedFlights.has(key)) continue;
+
+            const curStatus = f.status;
+            const curDelay = f.delayMinutes || 0;
+            const prev = pinnedFlightStates.get(key);
+
+            if (!prev) {
+                // Establish baseline without firing false alerts on first load
+                pinnedFlightStates.set(key, { status: curStatus, delayMinutes: curDelay });
+                continue;
+            }
+
+            const origCode = (f.origin && f.origin.code) ? f.origin.code : 'UNK';
+            const destCode = (f.dest && f.dest.code) ? f.dest.code : 'UNK';
+
+            // Detect meaningful flight milestone transitions
+            if (prev.status !== curStatus) {
+                const wasGround = prev.status === 'Scheduled' || prev.status === 'Boarding' || prev.status === 'Delayed';
+                const nowAirborne = curStatus === 'Climbing' || curStatus === 'En Route';
+
+                if (wasGround && nowAirborne) {
+                    const title = `🛫 ${f.flightNo} Airborne`;
+                    const msg = `Departed ${origCode} bound for ${destCode}.`;
+                    showWatchlistToast(title, msg, 'cyan', f.id);
+                    sendBrowserNotification(title, msg);
+                } else if (curStatus === 'Boarding' && prev.status === 'Scheduled') {
+                    const title = `🚪 ${f.flightNo} Boarding`;
+                    const msg = `Now boarding at ${origCode} for ${destCode}.`;
+                    showWatchlistToast(title, msg, 'amber', f.id);
+                    sendBrowserNotification(title, msg);
+                } else if (curStatus === 'Descending' && prev.status !== 'Landed') {
+                    const title = `🛬 ${f.flightNo} Descending`;
+                    const msg = `On approach into ${destCode}.`;
+                    showWatchlistToast(title, msg, 'cyan', f.id);
+                    sendBrowserNotification(title, msg);
+                } else if (curStatus === 'Landed') {
+                    const title = `🏁 ${f.flightNo} Landed`;
+                    const msg = `Arrived safely at ${destCode}.`;
+                    showWatchlistToast(title, msg, 'emerald', f.id);
+                    sendBrowserNotification(title, msg);
+                } else if (curStatus === 'Delayed' && curDelay > 0) {
+                    const title = `⏱ ${f.flightNo} Delayed`;
+                    const msg = `Delay reported (+${curDelay}m) on ${origCode} ➔ ${destCode}.`;
+                    showWatchlistToast(title, msg, 'rose', f.id);
+                    sendBrowserNotification(title, msg);
+                }
+            } else if (curDelay >= prev.delayMinutes + 5) {
+                const title = `⏱ ${f.flightNo} Delay Updated`;
+                const msg = `Delay increased to +${curDelay}m (${origCode} ➔ ${destCode}).`;
+                showWatchlistToast(title, msg, 'rose', f.id);
+                sendBrowserNotification(title, msg);
+            }
+
+            pinnedFlightStates.set(key, { status: curStatus, delayMinutes: curDelay });
+        }
+    }
 
     const SIDEBAR_PAGE_SIZE = 80;
     let sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
@@ -490,11 +706,11 @@ document.addEventListener('DOMContentLoaded', () => {
         return flight.airlineColor || '#06b6d4';
     }
 
-    function createPlaneIcon(heading, color, isSelected, isScheduled, status) {
-        const size = isSelected ? 32 : 22;
-        const glowSize = isSelected ? '12px' : '4px';
+    function createPlaneIcon(heading, color, isSelected, isScheduled, status, isPinned = false) {
+        const size = isSelected ? 32 : (isPinned ? 26 : 22);
+        const glowSize = isSelected ? '12px' : (isPinned ? '8px' : '4px');
         const pulseClass = isSelected ? 'plane-pulse' : '';
-        const opacity = isScheduled ? 0.6 : 1.0;
+        const opacity = isScheduled ? 0.65 : 1.0;
         
         let trendBadge = '';
         if (status === 'Climbing') {
@@ -503,10 +719,15 @@ document.addEventListener('DOMContentLoaded', () => {
             trendBadge = `<div class="plane-trend descend" title="Descending">▼</div>`;
         }
 
+        const pinnedMarkup = isPinned
+            ? `<div class="plane-pinned-ring"></div><div class="plane-pinned-star">★</div>`
+            : '';
+
         return L.divIcon({
             className: `plane-icon-div ${pulseClass}`,
             html: `
                 <div style="position: relative; width: ${size}px; height: ${size}px; opacity: ${opacity};">
+                    ${pinnedMarkup}
                     <div style="width: 100%; height: 100%; transform: rotate(${heading}deg); transition: transform 0.25s linear;">
                         <svg viewBox="0 0 24 24" width="100%" height="100%" fill="${color}" style="filter: drop-shadow(0 0 ${glowSize} ${color}); display: block;">
                             <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
@@ -565,6 +786,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     return true;
                 }
             }
+
+            if (watchlistOnly && !isFlightPinned(f)) return false;
 
             if (hideInternational && ((f.origin && f.origin.state === 'INTL') || (f.dest && f.dest.state === 'INTL'))) return false;
 
@@ -653,14 +876,16 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!Number.isFinite(flight.currentLat) || !Number.isFinite(flight.currentLon)) return;
             visibleIds.add(flight.id);
             const isSelected = flight.id === selectedFlightId;
+            const isPinned = isFlightPinned(flight);
             const latlng = [flight.currentLat, flight.currentLon];
             const isScheduled = flight.status === 'Scheduled' || flight.status === 'Boarding' || flight.status === 'Delayed';
             const markerColor = getFlightMarkerColor(flight);
+            const targetZIndex = isSelected ? 2000 : (isPinned ? 1500 : 500);
 
             if (!planeMarkers[flight.id]) {
                 const marker = L.marker(latlng, {
-                    icon: createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status),
-                    zIndexOffset: isSelected ? 2000 : 500
+                    icon: createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status, isPinned),
+                    zIndexOffset: targetZIndex
                 }).addTo(map);
 
                 marker.bindTooltip(escapeHtml(flight.flightNo), {
@@ -675,6 +900,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 marker._lastHeading = flight.currentHeading;
                 marker._lastColor = markerColor;
                 marker._lastSelected = isSelected;
+                marker._lastPinned = isPinned;
                 marker._lastScheduled = isScheduled;
                 marker._lastStatus = flight.status;
 
@@ -686,23 +912,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     marker.setLatLng(latlng);
                 }
                 
-                const selectionChanged = marker._lastSelected !== isSelected;
+                const selectionOrPinChanged = marker._lastSelected !== isSelected || marker._lastPinned !== isPinned;
                 // Only call setIcon if the icon properties changed (highly optimized)
                 if (marker._lastHeading !== flight.currentHeading || 
                     marker._lastColor !== markerColor || 
-                    selectionChanged ||
+                    selectionOrPinChanged ||
                     marker._lastScheduled !== isScheduled ||
                     marker._lastStatus !== flight.status) {
                     
-                    marker.setIcon(createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status));
+                    marker.setIcon(createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status, isPinned));
                     marker._lastHeading = flight.currentHeading;
                     marker._lastColor = markerColor;
                     marker._lastSelected = isSelected;
+                    marker._lastPinned = isPinned;
                     marker._lastScheduled = isScheduled;
                     marker._lastStatus = flight.status;
                 }
-                if (selectionChanged) {
-                    marker.setZIndexOffset(isSelected ? 2000 : 500);
+                if (selectionOrPinChanged) {
+                    marker.setZIndexOffset(targetZIndex);
                 }
             }
         });
@@ -914,12 +1141,22 @@ document.addEventListener('DOMContentLoaded', () => {
         const filtered = (prefiltered ? prefiltered.slice() : getFilteredFlights(flights));
 
         filtered.sort((a, b) => {
+            const aPinned = isFlightPinned(a) ? 0 : 1;
+            const bPinned = isFlightPinned(b) ? 0 : 1;
+            if (aPinned !== bPinned) return aPinned - bPinned;
             return (STATUS_SORT_ORDER[a.status] || 9) - (STATUS_SORT_ORDER[b.status] || 9);
         });
 
         let cardsHtml = '';
         if (filtered.length === 0) {
-            cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 40px 10px; font-size: 0.85rem;">No flights match the current query.</div>`;
+            if (watchlistOnly && pinnedFlights.size === 0) {
+                cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 40px 16px; font-size: 0.85rem;">No pinned flights yet.<br><span style="font-size: 0.76rem; opacity: 0.85;">Tap ☆ on any flight card or in the Telemetry Drawer to add it to My Flights.</span></div>`;
+            } else if (watchlistOnly && pinnedFlights.size > 0) {
+                const waitingList = Array.from(pinnedFlights).map(escapeHtml).join(', ');
+                cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 36px 16px; font-size: 0.84rem;">None of your pinned flights are currently active in Australian airspace.<div class="watchlist-waiting-note" style="margin-top: 12px;">Watching: ${waitingList}</div></div>`;
+            } else {
+                cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 40px 10px; font-size: 0.85rem;">No flights match the current query.</div>`;
+            }
         } else {
             const nowMs = Date.now();
             const today = new Date(nowMs);
@@ -1001,13 +1238,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 const safeDestCity = escapeHtml(f.dest ? f.dest.city : 'Unknown');
                 const safeStatus = escapeHtml(f.status);
                 const safeColor = escapeHtml(f.airlineColor || '#6b7280');
+                const isPinned = isFlightPinned(f);
 
                 chunks.push(`
-                    <div class="flight-card ${isSelected ? 'selected' : ''}" style="--airline-color: ${safeColor}" data-id="${safeId}">
+                    <div class="flight-card ${isSelected ? 'selected' : ''} ${isPinned ? 'pinned-card' : ''}" style="--airline-color: ${safeColor}" data-id="${safeId}">
                         <div class="card-top">
                             <span class="airline-logo-badge ${badgeStyleClass}">${escapeHtml(carrierCode)}</span>
                             <span class="flight-no">${safeFlightNo}</span>
-                            <span class="airline-name">${safeAirline}</span>
+                            <div class="card-top-right">
+                                <span class="airline-name">${safeAirline}</span>
+                                <button type="button" class="card-pin-btn ${isPinned ? 'pinned' : ''}" data-pin-flight="${safeFlightNo}" title="${isPinned ? 'Unpin from My Flights' : 'Pin to My Flights'}">${isPinned ? '★' : '☆'}</button>
+                            </div>
                         </div>
                         <div class="card-middle">
                             <div class="node">
@@ -1032,6 +1273,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 `);
             }
 
+            if (watchlistOnly && pinnedFlights.size > 0) {
+                const activePinnedKeys = new Set(filtered.map(f => normalizeFlightKey(f.flightNo)));
+                const waiting = Array.from(pinnedFlights).filter(k => !activePinnedKeys.has(k));
+                if (waiting.length > 0) {
+                    chunks.push(`<div class="watchlist-waiting-note">Waiting on radar: ${waiting.map(escapeHtml).join(', ')}</div>`);
+                }
+            }
+
             const remaining = filtered.length - renderList.length;
             if (remaining > 0) {
                 chunks.push(`
@@ -1054,6 +1303,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!board._hasDelegatedListener) {
                 board._hasDelegatedListener = true;
                 board.addEventListener('click', (e) => {
+                    const pinBtn = e.target.closest('.card-pin-btn');
+                    if (pinBtn && pinBtn.dataset.pinFlight) {
+                        e.stopPropagation();
+                        const card = pinBtn.closest('.flight-card');
+                        const list = getActiveRouteList();
+                        const flightObj = card && card.dataset.id ? list.find(fl => fl.id === card.dataset.id) : null;
+                        togglePinFlight(pinBtn.dataset.pinFlight, flightObj);
+                        return;
+                    }
                     const loadMoreBtn = e.target.closest('.load-more-flights-btn');
                     if (loadMoreBtn) {
                         sidebarDisplayLimit += SIDEBAR_PAGE_SIZE;
@@ -1120,6 +1378,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         drawer.classList.add('active');
         document.body.classList.add('drawer-active');
+
+        const pinBtn = document.getElementById('btn-pin-flight');
+        if (pinBtn) {
+            const pinned = isFlightPinned(flight);
+            pinBtn.classList.toggle('pinned', pinned);
+            pinBtn.textContent = pinned ? '★ Pinned' : '☆ Pin';
+        }
 
         const followBtn = document.getElementById('btn-follow-flight');
         if (followBtn) {
@@ -1846,6 +2111,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 selectedFlightId = null;
                 isFollowingAircraft = false;
+                watchlistOnly = false;
                 if (prevSelectedAirportCode) {
                     setAirportMarkerSelected(prevSelectedAirportCode, false);
                     prevSelectedAirportCode = null;
@@ -1870,6 +2136,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 
                 savePreferences();
+                updateWatchlistUI();
                 updateAirportMarkersVisibility();
                 drawAirportDestinationConnections();
                 updateDashboard(getActiveRouteList());
@@ -2072,6 +2339,8 @@ document.addEventListener('DOMContentLoaded', () => {
         safeStorage.setItem('pref_weatherRadarActive', String(weatherRadarActive));
         safeStorage.setItem('pref_altitudeColorMode', String(altitudeColorMode));
         safeStorage.setItem('pref_useNauticalUnits', String(useNauticalUnits));
+        safeStorage.setItem('pref_watchlistOnly', String(watchlistOnly));
+        safeStorage.setItem('pref_alertsEnabled', String(alertsEnabled));
     }
 
     function setWeatherRadarState(active) {
@@ -2235,6 +2504,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         updateDashboard(getActiveRouteList());
     });
+
+    const btnPinFlight = document.getElementById('btn-pin-flight');
+    if (btnPinFlight) {
+        btnPinFlight.addEventListener('click', () => {
+            if (!selectedFlightId) return;
+            const f = getActiveRouteList().find(item => item.id === selectedFlightId);
+            if (!f) return;
+            togglePinFlight(f.flightNo, f);
+        });
+    }
 
     const btnFollow = document.getElementById('btn-follow-flight');
     if (btnFollow) {
@@ -2401,6 +2680,69 @@ document.addEventListener('DOMContentLoaded', () => {
         updateDashboard(getActiveRouteList());
         drawAirportDestinationConnections();
     });
+
+    const btnToggleWatchlist = document.getElementById('btn-toggle-watchlist');
+    if (btnToggleWatchlist) {
+        btnToggleWatchlist.addEventListener('click', () => {
+            watchlistOnly = !watchlistOnly;
+            sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
+            savePreferences();
+            updateWatchlistUI();
+            updateDashboard(getActiveRouteList());
+        });
+    }
+
+    const btnToggleAlerts = document.getElementById('btn-toggle-alerts');
+    if (btnToggleAlerts) {
+        btnToggleAlerts.addEventListener('click', () => {
+            if (!alertsEnabled) {
+                if (typeof Notification === 'undefined') {
+                    showWatchlistToast('🔔 In-App Alerts Active', 'Browser push notifications are not supported on this device, but in-app milestone banners remain active.', 'cyan');
+                    return;
+                }
+                if (Notification.permission === 'granted') {
+                    alertsEnabled = true;
+                    savePreferences();
+                    updateWatchlistUI();
+                    showWatchlistToast('🔔 Push Alerts Enabled', 'You will receive browser alerts when pinned flights take off, descend, delay, or land.', 'emerald');
+                } else if (Notification.permission === 'denied') {
+                    showWatchlistToast('🔕 Notifications Blocked', 'Please allow notifications in browser site settings to receive background push alerts.', 'rose');
+                } else {
+                    Notification.requestPermission().then(perm => {
+                        if (perm === 'granted') {
+                            alertsEnabled = true;
+                            savePreferences();
+                            updateWatchlistUI();
+                            showWatchlistToast('🔔 Push Alerts Enabled', 'Browser notifications active for pinned flights.', 'emerald');
+                        } else {
+                            alertsEnabled = false;
+                            savePreferences();
+                            updateWatchlistUI();
+                        }
+                    });
+                }
+            } else {
+                alertsEnabled = false;
+                savePreferences();
+                updateWatchlistUI();
+                showWatchlistToast('🔕 Push Alerts Paused', 'In-app milestone toasts will still appear while AeroTrack Pro is open.', 'amber');
+            }
+        });
+    }
+
+    const btnClearWatchlist = document.getElementById('btn-clear-watchlist');
+    if (btnClearWatchlist) {
+        btnClearWatchlist.addEventListener('click', () => {
+            pinnedFlights.clear();
+            pinnedFlightStates.clear();
+            watchlistOnly = false;
+            savePinnedFlights();
+            savePreferences();
+            updateWatchlistUI();
+            updateDashboard(getActiveRouteList());
+            showWatchlistToast('☆ Watchlist Cleared', 'All pinned flights have been removed.', 'amber');
+        });
+    }
 
     document.getElementById('btn-toggle-weather').addEventListener('click', () => {
         setWeatherRadarState(!weatherRadarActive);
@@ -2909,6 +3251,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         liveFlights = flights;
 
+        evaluateWatchlistAlerts(flights);
         tickUserFlights();
         updateDashboard(getActiveRouteList());
     }
@@ -3022,5 +3365,6 @@ document.addEventListener('DOMContentLoaded', () => {
         setWeatherRadarState(true);
     }
 
+    updateWatchlistUI();
     fetchLiveFlights();
 });

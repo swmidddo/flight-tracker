@@ -1159,7 +1159,7 @@ body.mobile-optimized .plane-icon-div svg {
     flex-shrink: 0;
 }
 
-.follow-drawer-btn, .share-drawer-btn {
+.pin-drawer-btn, .follow-drawer-btn, .share-drawer-btn {
     background: var(--bg-tint-heavy);
     border: 1px solid var(--border-glass);
     color: var(--text-secondary);
@@ -1175,9 +1175,16 @@ body.mobile-optimized .plane-icon-div svg {
     transition: all 0.2s ease;
 }
 
-.follow-drawer-btn:hover, .share-drawer-btn:hover {
+.pin-drawer-btn:hover, .follow-drawer-btn:hover, .share-drawer-btn:hover {
     color: var(--text-primary);
     border-color: var(--cyan);
+}
+
+.pin-drawer-btn.pinned {
+    background: rgba(245, 158, 11, 0.2);
+    border-color: var(--amber);
+    color: var(--amber);
+    box-shadow: 0 0 10px var(--amber-glow);
 }
 
 .follow-drawer-btn.following {
@@ -2313,4 +2320,263 @@ body.mobile-optimized .plane-icon-div svg {
     padding: 2px 6px;
     border-radius: 4px;
     color: var(--text-secondary);
+}
+
+/* ===== MY FLIGHTS WATCHLIST & MILESTONE ALERTS (v8.1) ===== */
+.watchlist-toggle-btn {
+    width: 100%;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid var(--border-glass);
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.2s ease;
+}
+
+.watchlist-toggle-btn:hover {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: var(--text-primary);
+}
+
+.watchlist-toggle-btn.active {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: var(--amber);
+    box-shadow: 0 0 10px var(--amber-glow);
+}
+
+.watchlist-bar {
+    background: rgba(245, 158, 11, 0.08);
+    border-bottom: 1px solid rgba(245, 158, 11, 0.2);
+    padding: 8px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.76rem;
+}
+
+.watchlist-bar-info {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 700;
+    color: var(--amber);
+}
+
+.watchlist-star-icon {
+    font-size: 0.9rem;
+    line-height: 1;
+}
+
+.watchlist-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.watchlist-alert-btn, .watchlist-clear-btn {
+    background: var(--bg-tint-normal);
+    border: 1px solid var(--border-glass);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-family: var(--font-sans);
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.watchlist-alert-btn:hover, .watchlist-clear-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--amber);
+}
+
+.watchlist-alert-btn.active {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: var(--emerald);
+}
+
+.watchlist-clear-btn:hover {
+    border-color: var(--rose);
+    color: var(--rose);
+}
+
+/* Flight Card Pin Star Button & Pinned Card Highlight */
+.card-top-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.card-pin-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 4px;
+    border-radius: 4px;
+    transition: color 0.15s ease, transform 0.15s ease;
+    flex-shrink: 0;
+}
+
+.card-pin-btn:hover {
+    color: var(--amber);
+    transform: scale(1.18);
+}
+
+.card-pin-btn.pinned {
+    color: var(--amber);
+    text-shadow: 0 0 8px var(--amber-glow);
+}
+
+.flight-card.pinned-card {
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.08), var(--bg-tint-subtle) 55%);
+    border-color: rgba(245, 158, 11, 0.28);
+}
+
+.watchlist-waiting-note {
+    text-align: center;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    padding: 10px 12px;
+    border: 1px dashed var(--border-glass);
+    border-radius: 8px;
+    margin-top: 4px;
+}
+
+/* Gold Halo & Star Marker on Map for Pinned Flights */
+.plane-pinned-ring {
+    position: absolute;
+    inset: -5px;
+    border: 2px solid #f59e0b;
+    border-radius: 50%;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.75);
+    pointer-events: none;
+    animation: pinnedPulse 2.2s ease-in-out infinite;
+}
+
+.plane-pinned-star {
+    position: absolute;
+    top: -7px;
+    left: -6px;
+    font-size: 10px;
+    line-height: 1;
+    color: #fbbf24;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    pointer-events: none;
+    z-index: 12;
+}
+
+@keyframes pinnedPulse {
+    0%, 100% { transform: scale(0.95); opacity: 0.85; }
+    50% { transform: scale(1.12); opacity: 0.4; }
+}
+
+/* Watchlist Live Milestone Toast Stack */
+.watchlist-toast-container {
+    position: absolute;
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1250;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(380px, calc(100% - 32px));
+    pointer-events: none;
+}
+
+.watchlist-toast {
+    pointer-events: auto;
+    background: var(--drawer-bg);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    border-left: 4px solid var(--amber);
+    border-radius: 10px;
+    padding: 10px 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    animation: slideDown 0.25s ease-out;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.watchlist-toast.toast-emerald {
+    border-left-color: var(--emerald);
+    border-color: rgba(16, 185, 129, 0.45);
+}
+
+.watchlist-toast.toast-cyan {
+    border-left-color: var(--cyan);
+    border-color: rgba(6, 182, 212, 0.45);
+}
+
+.watchlist-toast.toast-rose {
+    border-left-color: var(--rose);
+    border-color: rgba(244, 63, 94, 0.45);
+}
+
+.watchlist-toast-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.watchlist-toast-title {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text-primary);
+}
+
+.watchlist-toast-msg {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+}
+
+.watchlist-toast-close {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 4px;
+    flex-shrink: 0;
+}
+
+.watchlist-toast-close:hover {
+    color: var(--text-primary);
+}
+
+@media (max-width: 600px) {
+    .drawer-actions {
+        gap: 4px;
+    }
+    .pin-drawer-btn, .follow-drawer-btn, .share-drawer-btn {
+        padding: 4px 6px;
+        font-size: 0.66rem;
+    }
+    .watchlist-toast-container {
+        top: calc(env(safe-area-inset-top, 0px) + 12px);
+    }
 }
