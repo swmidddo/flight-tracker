@@ -69,8 +69,8 @@ function sendJsonResponse(req, res, payload, statusCode = 200) {
     };
 
     if (jsonStr.length > 1024 && acceptEncoding.includes('gzip')) {
-        zlib.gzip(jsonStr, (err, compressed) => {
-            if (res.writableEnded) return;
+        zlib.gzip(Buffer.from(jsonStr, 'utf8'), (err, compressed) => {
+            if (res.writableEnded || res.finished) return;
             if (err) {
                 res.writeHead(statusCode, headers);
                 res.end(jsonStr);
@@ -440,181 +440,187 @@ function parseFlightRadar24Data(raw) {
         if (key === 'full_count' || key === 'version' || key === 'stats') return;
         
         const flightArr = raw[key];
-        if (!Array.isArray(flightArr) || flightArr.length < 18) return;
+        if (!Array.isArray(flightArr) || flightArr.length < 17) return;
 
-        const callsign = (flightArr[16] || '').trim();
-        let flightNo = (flightArr[13] || '').trim() || callsign;
-        if (!flightNo) return;
+        try {
+            const safeStr = (v) => (v === null || v === undefined ? '' : String(v)).trim();
+            const callsign = safeStr(flightArr[16]);
+            let flightNo = safeStr(flightArr[13]) || callsign;
+            if (!flightNo) return;
 
-        // Convert to IATA format if it is ICAO
-        if (AIRLINES) {
-            const match = flightNo.match(/^([A-Z]{3})(\d{1,4}[A-Z]?)$/i);
-            if (match) {
-                const icaoPrefix = match[1].toUpperCase();
-                const numPart = match[2];
-                if (AIRLINES[icaoPrefix]) {
-                    flightNo = AIRLINES[icaoPrefix].code + numPart;
-                }
-            }
-        }
-
-        const lat = flightArr[1];
-        const lon = flightArr[2];
-        if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
-
-        // Resolve airline brand details (O(1) lookup via precomputed maps)
-        const rawAirlineCode = (flightArr[18] || '').trim().toUpperCase();
-        let airlineName = "Charter / Cargo / General Aviation";
-        let airlineColor = "#6b7280"; // Gray default
-        let isLight = true;
-        let matchedKey = null;
-
-        if (AIRLINES) {
-            if (rawAirlineCode && AIRLINES[rawAirlineCode]) {
-                matchedKey = rawAirlineCode;
-            } else {
-                const callsignPrefix = callsign.slice(0, 3).toUpperCase();
-                if (AIRLINES[callsignPrefix]) {
-                    matchedKey = callsignPrefix;
-                } else {
-                    const iataPrefix = flightNo.slice(0, 2).toUpperCase();
-                    if (IATA_TO_AIRLINE_KEY.has(iataPrefix)) {
-                        matchedKey = IATA_TO_AIRLINE_KEY.get(iataPrefix);
+            // Convert to IATA format if it is ICAO
+            if (AIRLINES) {
+                const match = flightNo.match(/^([A-Z]{3})(\d{1,4}[A-Z]?)$/i);
+                if (match) {
+                    const icaoPrefix = match[1].toUpperCase();
+                    const numPart = match[2];
+                    if (AIRLINES[icaoPrefix]) {
+                        flightNo = AIRLINES[icaoPrefix].code + numPart;
                     }
                 }
             }
 
-            if (matchedKey && AIRLINES[matchedKey]) {
-                const al = AIRLINES[matchedKey];
-                airlineName = al.name;
-                airlineColor = al.color;
-                isLight = al.textLight;
-            }
-        }
-        const airlineCode = matchedKey || rawAirlineCode;
+            if (flightArr[1] === null || flightArr[1] === undefined || flightArr[2] === null || flightArr[2] === undefined) return;
+            const lat = Number(flightArr[1]);
+            const lon = Number(flightArr[2]);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
 
-        const altFt = flightArr[4] || 0;
-        const speedKts = flightArr[5] || 0;
-        const heading = flightArr[3] || 0;
-        const registration = flightArr[9] || '';
-        const aircraftType = flightArr[8] || 'Unknown';
-        const originCode = flightArr[11] || '';
-        const destCode = flightArr[12] || '';
-        const onGround = !!flightArr[14] || altFt < 200;
-        const verticalRate = flightArr[15] || 0;
+            // Resolve airline brand details (O(1) lookup via precomputed maps, safe against non-string fields)
+            const rawAirlineCode = safeStr(flightArr[18]).toUpperCase();
+            let airlineName = "Charter / Cargo / General Aviation";
+            let airlineColor = "#6b7280"; // Gray default
+            let isLight = true;
+            let matchedKey = null;
 
-        // Look up airport records
-        let origin = AIRPORTS && AIRPORTS[originCode] ? AIRPORTS[originCode] : {
-            code: originCode || 'UNK',
-            name: originCode ? `${originCode} Airport` : 'Unknown Origin',
-            city: originCode || 'Unknown',
-            state: 'INTL',
-            lat: null,
-            lon: null
-        };
+            if (AIRLINES) {
+                if (rawAirlineCode && AIRLINES[rawAirlineCode]) {
+                    matchedKey = rawAirlineCode;
+                } else {
+                    const callsignPrefix = callsign.slice(0, 3).toUpperCase();
+                    if (AIRLINES[callsignPrefix]) {
+                        matchedKey = callsignPrefix;
+                    } else {
+                        const iataPrefix = flightNo.slice(0, 2).toUpperCase();
+                        if (IATA_TO_AIRLINE_KEY.has(iataPrefix)) {
+                            matchedKey = IATA_TO_AIRLINE_KEY.get(iataPrefix);
+                        }
+                    }
+                }
 
-        let dest = AIRPORTS && AIRPORTS[destCode] ? AIRPORTS[destCode] : {
-            code: destCode || 'UNK',
-            name: destCode ? `${destCode} Airport` : 'Unknown Destination',
-            city: destCode || 'Unknown',
-            state: 'INTL',
-            lat: null,
-            lon: null
-        };
-
-        // Estimate progress & ETA if coordinates exist
-        let distanceKm = 0;
-        let progress = 0.5;
-        let departureTime = new Date(now - 30 * 60 * 1000);
-        let arrivalTime = new Date(now + 30 * 60 * 1000);
-        let delayMinutes = 0;
-
-        if (origin.lat !== null && origin.lon !== null && dest.lat !== null && dest.lon !== null) {
-            distanceKm = getDistance(origin.lat, origin.lon, dest.lat, dest.lon);
-            const distFromOrigin = getDistance(origin.lat, origin.lon, lat, lon);
-            progress = distanceKm > 0 ? distFromOrigin / distanceKm : 0.5;
-            progress = Math.min(0.99, Math.max(0.01, progress));
-
-            const speedKmh = speedKts * 1.852;
-            const remainingDist = getDistance(lat, lon, dest.lat, dest.lon);
-            const remainingMs = speedKmh > 50 ? (remainingDist / speedKmh) * 3600 * 1000 : 30 * 60 * 1000;
-            const elapsedMs = remainingMs * (progress / (1 - progress));
-            
-            departureTime = new Date(now - elapsedMs);
-            arrivalTime = new Date(now + remainingMs);
-        }
-
-        let status = "En Route";
-        if (onGround) {
-            let isAtOrigin = false;
-            if (origin.lat !== null && origin.lon !== null) {
-                const distFromOrigin = getDistance(origin.lat, origin.lon, lat, lon);
-                if (distFromOrigin < 4) {
-                    isAtOrigin = true;
+                if (matchedKey && AIRLINES[matchedKey]) {
+                    const al = AIRLINES[matchedKey];
+                    airlineName = al.name;
+                    airlineColor = al.color;
+                    isLight = al.textLight;
                 }
             }
-            
-            if (isAtOrigin) {
-                progress = 0;
-                // Deterministic status per flight & hour so live ticks don't flicker randomly
-                const hourEpoch = Math.floor(now / (60 * 60 * 1000));
-                const uRand = deterministicUnitRand(`${flightNo}-${key}-${hourEpoch}`);
-                if (uRand < 0.15) {
-                    status = "Delayed";
-                    delayMinutes = Math.floor((uRand / 0.15) * 40) + 10;
-                } else if (uRand < 0.40) {
-                    status = "Boarding";
-                } else {
-                    status = "Scheduled";
+            const airlineCode = matchedKey || rawAirlineCode;
+
+            const altFt = Number(flightArr[4]) || 0;
+            const speedKts = Number(flightArr[5]) || 0;
+            const heading = Number(flightArr[3]) || 0;
+            const registration = safeStr(flightArr[9]);
+            const aircraftType = safeStr(flightArr[8]) || 'Unknown';
+            const originCode = safeStr(flightArr[11]);
+            const destCode = safeStr(flightArr[12]);
+            const onGround = !!flightArr[14] || altFt < 200;
+            const verticalRate = Number(flightArr[15]) || 0;
+
+            // Look up airport records
+            let origin = AIRPORTS && AIRPORTS[originCode] ? AIRPORTS[originCode] : {
+                code: originCode || 'UNK',
+                name: originCode ? `${originCode} Airport` : 'Unknown Origin',
+                city: originCode || 'Unknown',
+                state: 'INTL',
+                lat: null,
+                lon: null
+            };
+
+            let dest = AIRPORTS && AIRPORTS[destCode] ? AIRPORTS[destCode] : {
+                code: destCode || 'UNK',
+                name: destCode ? `${destCode} Airport` : 'Unknown Destination',
+                city: destCode || 'Unknown',
+                state: 'INTL',
+                lat: null,
+                lon: null
+            };
+
+            // Estimate progress & ETA if coordinates exist
+            let distanceKm = 0;
+            let progress = 0.5;
+            let departureTime = new Date(now - 30 * 60 * 1000);
+            let arrivalTime = new Date(now + 30 * 60 * 1000);
+            let delayMinutes = 0;
+
+            if (origin.lat !== null && origin.lon !== null && dest.lat !== null && dest.lon !== null) {
+                distanceKm = getDistance(origin.lat, origin.lon, dest.lat, dest.lon);
+                const distFromOrigin = getDistance(origin.lat, origin.lon, lat, lon);
+                progress = distanceKm > 0 ? distFromOrigin / distanceKm : 0.5;
+                progress = Math.min(0.99, Math.max(0.01, progress));
+
+                const speedKmh = speedKts * 1.852;
+                const remainingDist = getDistance(lat, lon, dest.lat, dest.lon);
+                const remainingMs = speedKmh > 50 ? (remainingDist / speedKmh) * 3600 * 1000 : 30 * 60 * 1000;
+                const elapsedMs = remainingMs * (progress / (1 - progress));
+                
+                departureTime = new Date(now - elapsedMs);
+                arrivalTime = new Date(now + remainingMs);
+            }
+
+            let status = "En Route";
+            if (onGround) {
+                let isAtOrigin = false;
+                if (origin.lat !== null && origin.lon !== null) {
+                    const distFromOrigin = getDistance(origin.lat, origin.lon, lat, lon);
+                    if (distFromOrigin < 4) {
+                        isAtOrigin = true;
+                    }
                 }
                 
-                // Scheduled departure/arrival estimate (delayMinutes added dynamically in UI)
-                departureTime = new Date(now + 10 * 60 * 1000);
-                arrivalTime = new Date(departureTime.getTime() + (distanceKm > 0 ? (distanceKm / 750) * 3600 * 1000 : 60 * 60 * 1000));
-            } else {
-                status = "Landed";
-                progress = 1;
+                if (isAtOrigin) {
+                    progress = 0;
+                    // Deterministic status per flight & hour so live ticks don't flicker randomly
+                    const hourEpoch = Math.floor(now / (60 * 60 * 1000));
+                    const uRand = deterministicUnitRand(`${flightNo}-${key}-${hourEpoch}`);
+                    if (uRand < 0.15) {
+                        status = "Delayed";
+                        delayMinutes = Math.floor((uRand / 0.15) * 40) + 10;
+                    } else if (uRand < 0.40) {
+                        status = "Boarding";
+                    } else {
+                        status = "Scheduled";
+                    }
+                    
+                    // Scheduled departure/arrival estimate (delayMinutes added dynamically in UI)
+                    departureTime = new Date(now + 10 * 60 * 1000);
+                    arrivalTime = new Date(departureTime.getTime() + (distanceKm > 0 ? (distanceKm / 750) * 3600 * 1000 : 60 * 60 * 1000));
+                } else {
+                    status = "Landed";
+                    progress = 1;
+                }
+            } else if (verticalRate < -600 && progress > 0.88) {
+                status = "Descending";
+            } else if (verticalRate > 600 && progress < 0.15) {
+                status = "Climbing";
             }
-        } else if (verticalRate < -600 && progress > 0.88) {
-            status = "Descending";
-        } else if (verticalRate > 600 && progress < 0.15) {
-            status = "Climbing";
+
+            const hex = safeStr(flightArr[0]).toUpperCase();
+            const durationMs = Math.max(0, Math.round(arrivalTime.getTime() - departureTime.getTime()));
+
+            parsedFlights.push({
+                id: `LIVE-${flightNo}-${key}`,
+                flightNo: flightNo,
+                callsign: callsign,
+                hex: hex,
+                airline: airlineName,
+                airlineCode: airlineCode,
+                airlineColor: airlineColor,
+                airlineTextLight: isLight,
+                aircraftType: aircraftType,
+                registration: registration,
+                maxAltitude: 41000,
+                maxSpeed: 520,
+                origin: origin,
+                dest: dest,
+                distanceKm: Math.round(distanceKm),
+                durationMs: durationMs,
+                departureTime: departureTime,
+                arrivalTime: arrivalTime,
+                status: status,
+                delayMinutes: delayMinutes,
+                progress: progress,
+                currentLat: lat,
+                currentLon: lon,
+                currentAlt: altFt,
+                currentSpeed: speedKts,
+                currentHeading: heading,
+                verticalRate: verticalRate,
+                history: [],
+                isLive: true
+            });
+        } catch (flightErr) {
+            // Skip any malformed upstream FR24 record without breaking the entire feed
         }
-
-        const hex = (flightArr[0] || '').trim().toUpperCase();
-        const durationMs = Math.max(0, Math.round(arrivalTime.getTime() - departureTime.getTime()));
-
-        parsedFlights.push({
-            id: `LIVE-${flightNo}-${key}`,
-            flightNo: flightNo,
-            callsign: callsign,
-            hex: hex,
-            airline: airlineName,
-            airlineCode: airlineCode,
-            airlineColor: airlineColor,
-            airlineTextLight: isLight,
-            aircraftType: aircraftType,
-            registration: registration,
-            maxAltitude: 41000,
-            maxSpeed: 520,
-            origin: origin,
-            dest: dest,
-            distanceKm: Math.round(distanceKm),
-            durationMs: durationMs,
-            departureTime: departureTime,
-            arrivalTime: arrivalTime,
-            status: status,
-            delayMinutes: delayMinutes,
-            progress: progress,
-            currentLat: lat,
-            currentLon: lon,
-            currentAlt: altFt,
-            currentSpeed: speedKts,
-            currentHeading: heading,
-            verticalRate: verticalRate,
-            history: [],
-            isLive: true
-        });
     });
 
     return parsedFlights;
@@ -673,8 +679,10 @@ const server = http.createServer((req, res) => {
                     if (flights.length === 0 && fr24Cache.data && fr24Cache.data.length > 0) {
                         throw new Error("FlightRadar24 returned empty feed");
                     }
-                    fr24Cache.data = flights;
-                    fr24Cache.timestamp = Date.now();
+                    if (flights.length > 0) {
+                        fr24Cache.data = flights;
+                        fr24Cache.timestamp = Date.now();
+                    }
                     return flights;
                 })
                 .finally(() => {
@@ -886,7 +894,7 @@ const server = http.createServer((req, res) => {
         const acceptEncoding = req.headers['accept-encoding'] || '';
         if (COMPRESSIBLE_EXTS.has(extname) && content.length > 1024 && acceptEncoding.includes('gzip')) {
             zlib.gzip(content, (gzipErr, compressed) => {
-                if (res.writableEnded) return;
+                if (res.writableEnded || res.finished) return;
                 if (gzipErr) {
                     res.writeHead(200, headers);
                     res.end(content);

@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '8.1';
+    const APP_VERSION = '8.2';
 
     function compareVersions(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
@@ -2927,169 +2927,175 @@ document.addEventListener('DOMContentLoaded', () => {
         Object.keys(raw).forEach(key => {
             if (key === 'full_count' || key === 'version' || key === 'stats') return;
             const fArr = raw[key];
-            if (!Array.isArray(fArr) || fArr.length < 18) return;
+            if (!Array.isArray(fArr) || fArr.length < 17) return;
 
-            const callsign = (fArr[16] || '').trim();
-            let flightNo = (fArr[13] || '').trim() || callsign;
-            if (!flightNo) return;
+            try {
+                const safeStr = (v) => (v === null || v === undefined ? '' : String(v)).trim();
+                const callsign = safeStr(fArr[16]);
+                let flightNo = safeStr(fArr[13]) || callsign;
+                if (!flightNo) return;
 
-            // Convert to IATA format if it is ICAO
-            if (window.AIRLINES) {
-                const match = flightNo.match(/^([A-Z]{3})(\d{1,4}[A-Z]?)$/i);
-                if (match) {
-                    const icaoPrefix = match[1].toUpperCase();
-                    const numPart = match[2];
-                    if (window.AIRLINES[icaoPrefix]) {
-                        flightNo = window.AIRLINES[icaoPrefix].code + numPart;
+                // Convert to IATA format if it is ICAO
+                if (window.AIRLINES) {
+                    const match = flightNo.match(/^([A-Z]{3})(\d{1,4}[A-Z]?)$/i);
+                    if (match) {
+                        const icaoPrefix = match[1].toUpperCase();
+                        const numPart = match[2];
+                        if (window.AIRLINES[icaoPrefix]) {
+                            flightNo = window.AIRLINES[icaoPrefix].code + numPart;
+                        }
                     }
                 }
-            }
 
-            const lat = fArr[1];
-            const lon = fArr[2];
-            if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+                if (fArr[1] === null || fArr[1] === undefined || fArr[2] === null || fArr[2] === undefined) return;
+                const lat = Number(fArr[1]);
+                const lon = Number(fArr[2]);
+                if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
 
-            const rawAirlineCode = (fArr[18] || '').trim().toUpperCase();
-            let airlineName = "Charter / Cargo / General Aviation";
-            let airlineColor = "#6b7280";
-            let isLight = true;
+                const rawAirlineCode = safeStr(fArr[18]).toUpperCase();
+                let airlineName = "Charter / Cargo / General Aviation";
+                let airlineColor = "#6b7280";
+                let isLight = true;
 
-            let matchedKey = null;
-            if (rawAirlineCode && window.AIRLINES[rawAirlineCode]) {
-                matchedKey = rawAirlineCode;
-            } else {
-                const callsignPrefix = callsign.slice(0, 3).toUpperCase();
-                if (window.AIRLINES[callsignPrefix]) {
-                    matchedKey = callsignPrefix;
+                let matchedKey = null;
+                if (rawAirlineCode && window.AIRLINES[rawAirlineCode]) {
+                    matchedKey = rawAirlineCode;
                 } else {
-                    const iataPrefix = flightNo.slice(0, 2).toUpperCase();
-                    if (IATA_TO_AIRLINE_KEY.has(iataPrefix)) {
-                        matchedKey = IATA_TO_AIRLINE_KEY.get(iataPrefix);
-                    }
-                }
-            }
-            if (matchedKey && window.AIRLINES[matchedKey]) {
-                const al = window.AIRLINES[matchedKey];
-                airlineName = al.name;
-                airlineColor = al.color;
-                isLight = al.textLight;
-            }
-            const airlineCode = matchedKey || rawAirlineCode;
-
-            const originCode = fArr[11] || '';
-            const destCode = fArr[12] || '';
-
-            let origin = window.AIRPORTS[originCode] ? window.AIRPORTS[originCode] : {
-                code: originCode || 'UNK',
-                name: originCode ? `${originCode} Airport` : 'Unknown Origin',
-                city: originCode || 'Unknown',
-                state: 'INTL',
-                lat: null,
-                lon: null
-            };
-
-            let dest = window.AIRPORTS[destCode] ? window.AIRPORTS[destCode] : {
-                code: destCode || 'UNK',
-                name: destCode ? `${destCode} Airport` : 'Unknown Destination',
-                city: destCode || 'Unknown',
-                state: 'INTL',
-                lat: null,
-                lon: null
-            };
-
-            let distanceKm = 0;
-            let progress = 0.5;
-            let departureTime = new Date(now - 30 * 60 * 1000);
-            let arrivalTime = new Date(now + 30 * 60 * 1000);
-            let delayMinutes = 0;
-
-            if (origin.lat !== null && dest.lat !== null) {
-                distanceKm = simulator.getGreatCircleDistance(origin.lat, origin.lon, dest.lat, dest.lon);
-                const distFromOrigin = simulator.getGreatCircleDistance(origin.lat, origin.lon, lat, lon);
-                progress = distanceKm > 0 ? distFromOrigin / distanceKm : 0.5;
-                progress = Math.min(0.99, Math.max(0.01, progress));
-
-                const speedKmh = (fArr[5] || 400) * 1.852;
-                const remainingDist = simulator.getGreatCircleDistance(lat, lon, dest.lat, dest.lon);
-                const remainingMs = speedKmh > 50 ? (remainingDist / speedKmh) * 3600 * 1000 : 30 * 60 * 1000;
-                const elapsedMs = remainingMs * (progress / (1 - progress));
-                departureTime = new Date(now - elapsedMs);
-                arrivalTime = new Date(now + remainingMs);
-            }
-
-            const altFt = fArr[4] || 0;
-            const onGround = !!fArr[14] || altFt < 200;
-            const vrate = fArr[15] || 0;
-
-            let status = "En Route";
-            if (onGround) {
-                let isAtOrigin = false;
-                if (origin.lat !== null && origin.lon !== null) {
-                    const distFromOrigin = simulator.getGreatCircleDistance(origin.lat, origin.lon, lat, lon);
-                    if (distFromOrigin < 4) {
-                        isAtOrigin = true;
-                    }
-                }
-                
-                if (isAtOrigin) {
-                    progress = 0;
-                    const hourEpoch = Math.floor(now / (60 * 60 * 1000));
-                    const uRand = deterministicUnitRand(`${flightNo}-${key}-${hourEpoch}`);
-                    if (uRand < 0.15) {
-                        status = "Delayed";
-                        delayMinutes = Math.floor((uRand / 0.15) * 40) + 10;
-                    } else if (uRand < 0.40) {
-                        status = "Boarding";
+                    const callsignPrefix = callsign.slice(0, 3).toUpperCase();
+                    if (window.AIRLINES[callsignPrefix]) {
+                        matchedKey = callsignPrefix;
                     } else {
-                        status = "Scheduled";
+                        const iataPrefix = flightNo.slice(0, 2).toUpperCase();
+                        if (IATA_TO_AIRLINE_KEY.has(iataPrefix)) {
+                            matchedKey = IATA_TO_AIRLINE_KEY.get(iataPrefix);
+                        }
+                    }
+                }
+                if (matchedKey && window.AIRLINES[matchedKey]) {
+                    const al = window.AIRLINES[matchedKey];
+                    airlineName = al.name;
+                    airlineColor = al.color;
+                    isLight = al.textLight;
+                }
+                const airlineCode = matchedKey || rawAirlineCode;
+
+                const originCode = safeStr(fArr[11]);
+                const destCode = safeStr(fArr[12]);
+
+                let origin = window.AIRPORTS[originCode] ? window.AIRPORTS[originCode] : {
+                    code: originCode || 'UNK',
+                    name: originCode ? `${originCode} Airport` : 'Unknown Origin',
+                    city: originCode || 'Unknown',
+                    state: 'INTL',
+                    lat: null,
+                    lon: null
+                };
+
+                let dest = window.AIRPORTS[destCode] ? window.AIRPORTS[destCode] : {
+                    code: destCode || 'UNK',
+                    name: destCode ? `${destCode} Airport` : 'Unknown Destination',
+                    city: destCode || 'Unknown',
+                    state: 'INTL',
+                    lat: null,
+                    lon: null
+                };
+
+                let distanceKm = 0;
+                let progress = 0.5;
+                let departureTime = new Date(now - 30 * 60 * 1000);
+                let arrivalTime = new Date(now + 30 * 60 * 1000);
+                let delayMinutes = 0;
+
+                if (origin.lat !== null && dest.lat !== null) {
+                    distanceKm = simulator.getGreatCircleDistance(origin.lat, origin.lon, dest.lat, dest.lon);
+                    const distFromOrigin = simulator.getGreatCircleDistance(origin.lat, origin.lon, lat, lon);
+                    progress = distanceKm > 0 ? distFromOrigin / distanceKm : 0.5;
+                    progress = Math.min(0.99, Math.max(0.01, progress));
+
+                    const speedKmh = (Number(fArr[5]) || 400) * 1.852;
+                    const remainingDist = simulator.getGreatCircleDistance(lat, lon, dest.lat, dest.lon);
+                    const remainingMs = speedKmh > 50 ? (remainingDist / speedKmh) * 3600 * 1000 : 30 * 60 * 1000;
+                    const elapsedMs = remainingMs * (progress / (1 - progress));
+                    departureTime = new Date(now - elapsedMs);
+                    arrivalTime = new Date(now + remainingMs);
+                }
+
+                const altFt = Number(fArr[4]) || 0;
+                const onGround = !!fArr[14] || altFt < 200;
+                const vrate = Number(fArr[15]) || 0;
+
+                let status = "En Route";
+                if (onGround) {
+                    let isAtOrigin = false;
+                    if (origin.lat !== null && origin.lon !== null) {
+                        const distFromOrigin = simulator.getGreatCircleDistance(origin.lat, origin.lon, lat, lon);
+                        if (distFromOrigin < 4) {
+                            isAtOrigin = true;
+                        }
                     }
                     
-                    departureTime = new Date(now + 10 * 60 * 1000);
-                    arrivalTime = new Date(departureTime.getTime() + (distanceKm > 0 ? (distanceKm / 750) * 3600 * 1000 : 60 * 60 * 1000));
-                } else {
-                    status = "Landed";
-                    progress = 1;
+                    if (isAtOrigin) {
+                        progress = 0;
+                        const hourEpoch = Math.floor(now / (60 * 60 * 1000));
+                        const uRand = deterministicUnitRand(`${flightNo}-${key}-${hourEpoch}`);
+                        if (uRand < 0.15) {
+                            status = "Delayed";
+                            delayMinutes = Math.floor((uRand / 0.15) * 40) + 10;
+                        } else if (uRand < 0.40) {
+                            status = "Boarding";
+                        } else {
+                            status = "Scheduled";
+                        }
+                        
+                        departureTime = new Date(now + 10 * 60 * 1000);
+                        arrivalTime = new Date(departureTime.getTime() + (distanceKm > 0 ? (distanceKm / 750) * 3600 * 1000 : 60 * 60 * 1000));
+                    } else {
+                        status = "Landed";
+                        progress = 1;
+                    }
+                } else if (vrate < -600 && progress > 0.88) {
+                    status = "Descending";
+                } else if (vrate > 600 && progress < 0.15) {
+                    status = "Climbing";
                 }
-            } else if (vrate < -600 && progress > 0.88) {
-                status = "Descending";
-            } else if (vrate > 600 && progress < 0.15) {
-                status = "Climbing";
+
+                const hex = safeStr(fArr[0]).toUpperCase();
+                const durationMs = Math.max(0, Math.round(arrivalTime.getTime() - departureTime.getTime()));
+
+                flights.push({
+                    id: `LIVE-${flightNo}-${key}`,
+                    flightNo: flightNo,
+                    callsign: callsign,
+                    hex: hex,
+                    airline: airlineName,
+                    airlineCode: airlineCode,
+                    airlineColor: airlineColor,
+                    airlineTextLight: isLight,
+                    aircraftType: safeStr(fArr[8]) || 'Unknown',
+                    registration: safeStr(fArr[9]),
+                    maxAltitude: 41000,
+                    maxSpeed: 520,
+                    origin: origin,
+                    dest: dest,
+                    distanceKm: Math.round(distanceKm),
+                    durationMs: durationMs,
+                    departureTime: departureTime,
+                    arrivalTime: arrivalTime,
+                    status: status,
+                    delayMinutes: delayMinutes,
+                    progress: progress,
+                    currentLat: lat,
+                    currentLon: lon,
+                    currentAlt: altFt,
+                    currentSpeed: Number(fArr[5]) || 0,
+                    currentHeading: Number(fArr[3]) || 0,
+                    verticalRate: vrate,
+                    history: [],
+                    isLive: true
+                });
+            } catch (flightErr) {
+                // Skip any malformed FR24 record without breaking the entire feed
             }
-
-            const hex = (fArr[0] || '').trim().toUpperCase();
-            const durationMs = Math.max(0, Math.round(arrivalTime.getTime() - departureTime.getTime()));
-
-            flights.push({
-                id: `LIVE-${flightNo}-${key}`,
-                flightNo: flightNo,
-                callsign: callsign,
-                hex: hex,
-                airline: airlineName,
-                airlineCode: airlineCode,
-                airlineColor: airlineColor,
-                airlineTextLight: isLight,
-                aircraftType: fArr[8] || 'Unknown',
-                registration: fArr[9] || '',
-                maxAltitude: 41000,
-                maxSpeed: 520,
-                origin: origin,
-                dest: dest,
-                distanceKm: Math.round(distanceKm),
-                durationMs: durationMs,
-                departureTime: departureTime,
-                arrivalTime: arrivalTime,
-                status: status,
-                delayMinutes: delayMinutes,
-                progress: progress,
-                currentLat: lat,
-                currentLon: lon,
-                currentAlt: altFt,
-                currentSpeed: fArr[5] || 0,
-                currentHeading: fArr[3] || 0,
-                verticalRate: vrate,
-                history: [],
-                isLive: true
-            });
         });
         
         const bookedFlights = generateBookedScheduledFlights(now);
@@ -3251,7 +3257,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
         liveFlights = flights;
 
-        evaluateWatchlistAlerts(flights);
+        try {
+            evaluateWatchlistAlerts(flights);
+        } catch (e) {
+            console.warn('Watchlist alert check error:', e);
+        }
         tickUserFlights();
         updateDashboard(getActiveRouteList());
     }
