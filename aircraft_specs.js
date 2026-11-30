@@ -495,22 +495,28 @@ function getAircraftSpecs(typeCode, rawModel = '') {
         return AIRCRAFT_SPECS_DB[cleanCode];
     }
 
-    // Heuristic search over the database if exact code doesn't match
+    // Heuristic search over the database if exact code doesn't match (most specific variants first)
     const searchString = `${cleanCode} ${rawModel}`.toUpperCase();
 
+    if (searchString.includes('MAX 8') || searchString.includes('737 MAX') || searchString.includes('B38M')) {
+        return AIRCRAFT_SPECS_DB['B38M'];
+    }
+    if (searchString.includes('737-9') || searchString.includes('739')) {
+        return AIRCRAFT_SPECS_DB['B739'];
+    }
     if (searchString.includes('737-8') || searchString.includes('738') || searchString.includes('737NG')) {
         return AIRCRAFT_SPECS_DB['B738'];
     }
     if (searchString.includes('737-7') || searchString.includes('737')) {
         return AIRCRAFT_SPECS_DB['B737'];
     }
-    if (searchString.includes('MAX 8') || searchString.includes('737 MAX') || searchString.includes('B38M')) {
-        return AIRCRAFT_SPECS_DB['B38M'];
+    if (searchString.includes('787-10') || searchString.includes('78X')) {
+        return AIRCRAFT_SPECS_DB['B78X'];
     }
     if (searchString.includes('787-9') || searchString.includes('789')) {
         return AIRCRAFT_SPECS_DB['B789'];
     }
-    if (searchString.includes('787-8') || searchString.includes('788') || searchString.includes('DREAMLINER')) {
+    if (searchString.includes('787-8') || searchString.includes('788') || searchString.includes('787') || searchString.includes('DREAMLINER')) {
         return AIRCRAFT_SPECS_DB['B788'];
     }
     if (searchString.includes('777-3') || searchString.includes('77W')) {
@@ -525,11 +531,23 @@ function getAircraftSpecs(typeCode, rawModel = '') {
     if (searchString.includes('717')) {
         return AIRCRAFT_SPECS_DB['B712'];
     }
-    if (searchString.includes('A321') || searchString.includes('A21N')) {
+    if (searchString.includes('A321NEO') || searchString.includes('A321LR') || searchString.includes('A321XLR') || searchString.includes('A21N')) {
         return AIRCRAFT_SPECS_DB['A21N'];
     }
-    if (searchString.includes('A320') || searchString.includes('A20N')) {
+    if (searchString.includes('A321')) {
+        return AIRCRAFT_SPECS_DB['A321'];
+    }
+    if (searchString.includes('A320NEO') || searchString.includes('A20N')) {
+        return AIRCRAFT_SPECS_DB['A20N'];
+    }
+    if (searchString.includes('A320')) {
         return AIRCRAFT_SPECS_DB['A320'];
+    }
+    if (searchString.includes('A319')) {
+        return AIRCRAFT_SPECS_DB['A319'];
+    }
+    if (searchString.includes('A330-9') || searchString.includes('A330NEO') || searchString.includes('A339')) {
+        return AIRCRAFT_SPECS_DB['A339'];
     }
     if (searchString.includes('A330-2') || searchString.includes('A332')) {
         return AIRCRAFT_SPECS_DB['A332'];
@@ -537,7 +555,10 @@ function getAircraftSpecs(typeCode, rawModel = '') {
     if (searchString.includes('A330') || searchString.includes('A333')) {
         return AIRCRAFT_SPECS_DB['A333'];
     }
-    if (searchString.includes('A350') || searchString.includes('A359') || searchString.includes('A35K')) {
+    if (searchString.includes('A350-1000') || searchString.includes('A35K')) {
+        return AIRCRAFT_SPECS_DB['A35K'];
+    }
+    if (searchString.includes('A350') || searchString.includes('A359')) {
         return AIRCRAFT_SPECS_DB['A359'];
     }
     if (searchString.includes('A380') || searchString.includes('A388')) {
@@ -545,6 +566,9 @@ function getAircraftSpecs(typeCode, rawModel = '') {
     }
     if (searchString.includes('A220') || searchString.includes('BCS3')) {
         return AIRCRAFT_SPECS_DB['BCS3'];
+    }
+    if (searchString.includes('Q300') || searchString.includes('DHC-8-300') || searchString.includes('DH8C')) {
+        return AIRCRAFT_SPECS_DB['DH8C'];
     }
     if (searchString.includes('DASH 8') || searchString.includes('Q400') || searchString.includes('DH8D')) {
         return AIRCRAFT_SPECS_DB['DH8D'];
@@ -555,20 +579,35 @@ function getAircraftSpecs(typeCode, rawModel = '') {
     if (searchString.includes('FOKKER 70') || searchString.includes('F70')) {
         return AIRCRAFT_SPECS_DB['F70'];
     }
+    if (searchString.includes('E195') || searchString.includes('EMBRAER 195')) {
+        return AIRCRAFT_SPECS_DB['E195'];
+    }
     if (searchString.includes('E190') || searchString.includes('EMBRAER 190')) {
         return AIRCRAFT_SPECS_DB['E190'];
+    }
+    if (searchString.includes('E175') || searchString.includes('E75L') || searchString.includes('EMBRAER 175')) {
+        return AIRCRAFT_SPECS_DB['E75L'];
     }
     if (searchString.includes('SAAB') || searchString.includes('SF34')) {
         return AIRCRAFT_SPECS_DB['SF34'];
     }
+    if (searchString.includes('ATR 72') || searchString.includes('AT76') || searchString.includes('ATR72')) {
+        return AIRCRAFT_SPECS_DB['AT76'];
+    }
+    if (searchString.includes('KING AIR 350') || searchString.includes('B350')) {
+        return AIRCRAFT_SPECS_DB['B350'];
+    }
     if (searchString.includes('KING AIR') || searchString.includes('B200') || searchString.includes('BE20')) {
         return AIRCRAFT_SPECS_DB['BE20'];
+    }
+    if (searchString.includes('PC-24') || searchString.includes('PC24')) {
+        return AIRCRAFT_SPECS_DB['PC24'];
     }
     if (searchString.includes('PILATUS') || searchString.includes('PC-12') || searchString.includes('PC12')) {
         return AIRCRAFT_SPECS_DB['PC12'];
     }
-    if (searchString.includes('PC-24') || searchString.includes('PC24')) {
-        return AIRCRAFT_SPECS_DB['PC24'];
+    if (searchString.includes('C208') || searchString.includes('CARAVAN')) {
+        return AIRCRAFT_SPECS_DB['C208'];
     }
     if (searchString.includes('C172') || searchString.includes('SKYHAWK')) {
         return AIRCRAFT_SPECS_DB['C172'];

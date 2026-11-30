@@ -2,6 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const zlib = require('zlib');
 
 const PORT = process.env.PORT || 8080;
 
@@ -9,12 +10,24 @@ const PORT = process.env.PORT || 8080;
 let AIRPORTS = null;
 let AIRLINES = null;
 let getAircraftSpecs = null;
+const IATA_TO_AIRLINE_KEY = new Map();
+let AIRLINE_KEYS = [];
 
 try {
     AIRPORTS = require('./airports.js');
     AIRLINES = require('./airlines.js');
     const specsModule = require('./aircraft_specs.js');
     getAircraftSpecs = specsModule.getAircraftSpecs;
+
+    if (AIRLINES) {
+        AIRLINE_KEYS = Object.keys(AIRLINES);
+        AIRLINE_KEYS.forEach(icao => {
+            const code = AIRLINES[icao] && AIRLINES[icao].code;
+            if (code && !IATA_TO_AIRLINE_KEY.has(code)) {
+                IATA_TO_AIRLINE_KEY.set(code, icao);
+            }
+        });
+    }
 } catch (e) {
     console.log("Error loading static databases in server.js:", e.message);
 }
@@ -24,22 +37,65 @@ let fr24Cache = {
     data: null,
     timestamp: 0
 };
+let inFlightFr24Promise = null;
 const CACHE_TTL_MS = 5000; // 5 seconds cache
 
 // In-memory cache for on-demand aircraft & route enrichment (24 hours TTL)
 const aircraftDetailsCache = new Map();
+const inFlightDetailsPromises = new Map();
 const AIRCRAFT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const MIME_TYPES = {
-    '.html': 'text/html',
-    '.css': 'text/css',
-    '.js': 'text/javascript',
-    '.json': 'application/json',
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
     '.png': 'image/png',
-    '.jpg': 'image/jpg',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
     '.svg': 'image/svg+xml',
     '.ico': 'image/x-icon'
 };
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.json', '.svg']);
+
+function sendJsonResponse(req, res, payload, statusCode = 200) {
+    const jsonStr = JSON.stringify(payload);
+    const acceptEncoding = req.headers['accept-encoding'] || '';
+    const headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-cache'
+    };
+
+    if (jsonStr.length > 1024 && acceptEncoding.includes('gzip')) {
+        zlib.gzip(jsonStr, (err, compressed) => {
+            if (res.writableEnded) return;
+            if (err) {
+                res.writeHead(statusCode, headers);
+                res.end(jsonStr);
+                return;
+            }
+            headers['Content-Encoding'] = 'gzip';
+            headers['Vary'] = 'Accept-Encoding';
+            res.writeHead(statusCode, headers);
+            res.end(compressed);
+        });
+    } else {
+        res.writeHead(statusCode, headers);
+        res.end(jsonStr);
+    }
+}
+
+// Deterministic pseudo-random helper [0, 1) from a string seed
+function deterministicUnitRand(seedStr) {
+    let hash = 2166136261;
+    for (let i = 0; i < seedStr.length; i++) {
+        hash ^= seedStr.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return ((hash >>> 0) % 10000) / 10000;
+}
 
 // Math utility to calculate Great-Circle distance
 function getDistance(lat1, lon1, lat2, lon2) {
@@ -67,6 +123,10 @@ function getBearing(lat1, lon1, lat2, lon2) {
 // Fetch states from FlightRadar24
 function fetchFlightRadar24Data() {
     return new Promise((resolve, reject) => {
+        let settled = false;
+        const doneResolve = (val) => { if (!settled) { settled = true; resolve(val); } };
+        const doneReject = (err) => { if (!settled) { settled = true; reject(err); } };
+
         // Australian boundary: lamin=-45, lamax=-10, lomin=110, lomax=155
         const bounds = '-10,-45,110,155';
         const url = `https://data-cloud.flightradar24.com/zones/fcgi/feed.js?bounds=${bounds}&faa=1&satellite=1&mlat=1&flarm=1&adsb=1&gnd=1&air=1&vehicles=1&estimated=1&maxage=14400&gliders=1&stats=1`;
@@ -82,24 +142,26 @@ function fetchFlightRadar24Data() {
         };
 
         https.get(url, options, (res) => {
+            if (res.statusCode !== 200) {
+                res.resume();
+                doneReject(new Error(`FlightRadar24 API returned status code ${res.statusCode}`));
+                return;
+            }
             let data = '';
             res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => {
-                if (res.statusCode === 200) {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (e) {
-                        reject(new Error("Failed to parse FlightRadar24 JSON"));
-                    }
-                } else {
-                    reject(new Error(`FlightRadar24 API returned status code ${res.statusCode}`));
+                try {
+                    doneResolve(JSON.parse(data));
+                } catch (e) {
+                    doneReject(new Error("Failed to parse FlightRadar24 JSON"));
                 }
             });
+            res.on('error', (err) => doneReject(err));
         }).on('error', (err) => {
-            reject(err);
+            doneReject(err);
         }).on('timeout', function() {
             this.destroy();
-            reject(new Error("FlightRadar24 request timed out"));
+            doneReject(new Error("FlightRadar24 request timed out"));
         });
     });
 }
@@ -108,7 +170,9 @@ function fetchFlightRadar24Data() {
 function fetchHexDBAircraft(hex) {
     if (!hex) return Promise.resolve(null);
     return new Promise((resolve) => {
-        const cleanHex = hex.trim().toUpperCase();
+        let settled = false;
+        const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+        const cleanHex = encodeURIComponent(hex.trim().toUpperCase());
         const url = `https://hexdb.io/api/v1/aircraft/${cleanHex}`;
         const options = {
             headers: {
@@ -119,24 +183,26 @@ function fetchHexDBAircraft(hex) {
         };
 
         https.get(url, options, (res) => {
+            if (res.statusCode !== 200) {
+                res.resume();
+                done(null);
+                return;
+            }
             let data = '';
             res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => {
-                if (res.statusCode === 200) {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (e) {
-                        resolve(null);
-                    }
-                } else {
-                    resolve(null);
+                try {
+                    done(JSON.parse(data));
+                } catch (e) {
+                    done(null);
                 }
             });
+            res.on('error', () => done(null));
         }).on('error', () => {
-            resolve(null);
+            done(null);
         }).on('timeout', function() {
             this.destroy();
-            resolve(null);
+            done(null);
         });
     });
 }
@@ -145,7 +211,9 @@ function fetchHexDBAircraft(hex) {
 function fetchHexDBRoute(callsign) {
     if (!callsign) return Promise.resolve(null);
     return new Promise((resolve) => {
-        const cleanCallsign = callsign.trim().toUpperCase();
+        let settled = false;
+        const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+        const cleanCallsign = encodeURIComponent(callsign.trim().toUpperCase());
         const url = `https://hexdb.io/api/v1/route/icao/${cleanCallsign}`;
         const options = {
             headers: {
@@ -156,24 +224,26 @@ function fetchHexDBRoute(callsign) {
         };
 
         https.get(url, options, (res) => {
+            if (res.statusCode !== 200) {
+                res.resume();
+                done(null);
+                return;
+            }
             let data = '';
             res.on('data', (chunk) => { data += chunk; });
             res.on('end', () => {
-                if (res.statusCode === 200) {
-                    try {
-                        resolve(JSON.parse(data));
-                    } catch (e) {
-                        resolve(null);
-                    }
-                } else {
-                    resolve(null);
+                try {
+                    done(JSON.parse(data));
+                } catch (e) {
+                    done(null);
                 }
             });
+            res.on('error', () => done(null));
         }).on('error', () => {
-            resolve(null);
+            done(null);
         }).on('timeout', function() {
             this.destroy();
-            resolve(null);
+            done(null);
         });
     });
 }
@@ -208,29 +278,35 @@ function fetchAircraftPhoto(registration, airline = '', model = '') {
         };
 
         return new Promise((resolve) => {
+            let settled = false;
+            const done = (val) => { if (!settled) { settled = true; resolve(val); } };
             https.get(url, options, (res) => {
+                if (res.statusCode !== 200) {
+                    res.resume();
+                    done(null);
+                    return;
+                }
                 let data = '';
                 res.on('data', chunk => { data += chunk; });
                 res.on('end', () => {
-                    if (res.statusCode === 200) {
-                        try {
-                            const parsed = JSON.parse(data);
-                            if (parsed.query && parsed.query.pages) {
-                                const pages = Object.values(parsed.query.pages);
-                                if (pages.length > 0 && pages[0].imageinfo && pages[0].imageinfo.length > 0) {
-                                    const info = pages[0].imageinfo[0];
-                                    return resolve({
-                                        url: info.thumburl || info.url,
-                                        title: (pages[0].title || '').replace(/^File:/, '')
-                                    });
-                                }
+                    try {
+                        const parsed = JSON.parse(data);
+                        if (parsed.query && parsed.query.pages) {
+                            const pages = Object.values(parsed.query.pages);
+                            if (pages.length > 0 && pages[0].imageinfo && pages[0].imageinfo.length > 0) {
+                                const info = pages[0].imageinfo[0];
+                                return done({
+                                    url: info.thumburl || info.url,
+                                    title: (pages[0].title || '').replace(/^File:/, '')
+                                });
                             }
-                        } catch (e) {}
-                    }
-                    resolve(null);
+                        }
+                    } catch (e) {}
+                    done(null);
                 });
-            }).on('error', () => resolve(null))
-              .on('timeout', function() { this.destroy(); resolve(null); });
+                res.on('error', () => done(null));
+            }).on('error', () => done(null))
+              .on('timeout', function() { this.destroy(); done(null); });
         }).then(result => {
             if (result) return result;
             return tryNextQuery(index + 1);
@@ -296,8 +372,8 @@ function generateBookedScheduledFlights(now) {
             }
         }
 
-        const originObj = AIRPORTS && AIRPORTS[t.origin] ? AIRPORTS[t.origin] : { lat: -33.946, lon: 151.177, name: `${t.origin} Airport`, city: t.origin, state: 'NSW' };
-        const destObj = AIRPORTS && AIRPORTS[t.dest] ? AIRPORTS[t.dest] : { lat: -37.673, lon: 144.843, name: `${t.dest} Airport`, city: t.dest, state: 'VIC' };
+        const originObj = AIRPORTS && AIRPORTS[t.origin] ? AIRPORTS[t.origin] : { code: t.origin, lat: -33.946, lon: 151.177, name: `${t.origin} Airport`, city: t.origin, state: 'New South Wales' };
+        const destObj = AIRPORTS && AIRPORTS[t.dest] ? AIRPORTS[t.dest] : { code: t.dest, lat: -37.673, lon: 144.843, name: `${t.dest} Airport`, city: t.dest, state: 'Victoria' };
 
         const lat = originObj.lat;
         const lon = originObj.lon;
@@ -384,25 +460,26 @@ function parseFlightRadar24Data(raw) {
 
         const lat = flightArr[1];
         const lon = flightArr[2];
-        if (lat === null || lon === null) return;
+        if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
 
-        // Resolve airline brand details
-        const airlineCode = flightArr[18] || '';
+        // Resolve airline brand details (O(1) lookup via precomputed maps)
+        const rawAirlineCode = (flightArr[18] || '').trim().toUpperCase();
         let airlineName = "Charter / Cargo / General Aviation";
         let airlineColor = "#6b7280"; // Gray default
         let isLight = true;
+        let matchedKey = null;
 
         if (AIRLINES) {
-            let matchedKey = null;
-            if (AIRLINES[airlineCode]) {
-                matchedKey = airlineCode;
+            if (rawAirlineCode && AIRLINES[rawAirlineCode]) {
+                matchedKey = rawAirlineCode;
             } else {
-                // Match by flight number prefix heuristic
-                const airlineKeys = Object.keys(AIRLINES);
-                for (const key of airlineKeys) {
-                    if (flightNo.startsWith(AIRLINES[key].code) || callsign.startsWith(key)) {
-                        matchedKey = key;
-                        break;
+                const callsignPrefix = callsign.slice(0, 3).toUpperCase();
+                if (AIRLINES[callsignPrefix]) {
+                    matchedKey = callsignPrefix;
+                } else {
+                    const iataPrefix = flightNo.slice(0, 2).toUpperCase();
+                    if (IATA_TO_AIRLINE_KEY.has(iataPrefix)) {
+                        matchedKey = IATA_TO_AIRLINE_KEY.get(iataPrefix);
                     }
                 }
             }
@@ -414,6 +491,7 @@ function parseFlightRadar24Data(raw) {
                 isLight = al.textLight;
             }
         }
+        const airlineCode = matchedKey || rawAirlineCode;
 
         const altFt = flightArr[4] || 0;
         const speedKts = flightArr[5] || 0;
@@ -455,8 +533,7 @@ function parseFlightRadar24Data(raw) {
             distanceKm = getDistance(origin.lat, origin.lon, dest.lat, dest.lon);
             const distFromOrigin = getDistance(origin.lat, origin.lon, lat, lon);
             progress = distanceKm > 0 ? distFromOrigin / distanceKm : 0.5;
-            if (progress > 1) progress = 0.99;
-            if (progress < 0) progress = 0.01;
+            progress = Math.min(0.99, Math.max(0.01, progress));
 
             const speedKmh = speedKts * 1.852;
             const remainingDist = getDistance(lat, lon, dest.lat, dest.lon);
@@ -479,19 +556,20 @@ function parseFlightRadar24Data(raw) {
             
             if (isAtOrigin) {
                 progress = 0;
-                // Generate a status: 15% delayed, 25% boarding, 60% scheduled
-                const rand = Math.random();
-                if (rand < 0.15) {
+                // Deterministic status per flight & hour so live ticks don't flicker randomly
+                const hourEpoch = Math.floor(now / (60 * 60 * 1000));
+                const uRand = deterministicUnitRand(`${flightNo}-${key}-${hourEpoch}`);
+                if (uRand < 0.15) {
                     status = "Delayed";
-                    delayMinutes = Math.floor(Math.random() * 40) + 10;
-                } else if (rand < 0.40) {
+                    delayMinutes = Math.floor((uRand / 0.15) * 40) + 10;
+                } else if (uRand < 0.40) {
                     status = "Boarding";
                 } else {
                     status = "Scheduled";
                 }
                 
-                // For scheduled/boarding flights, set simulated departure/arrival time estimates
-                departureTime = new Date(now + (delayMinutes > 0 ? delayMinutes * 60 * 1000 : 10 * 60 * 1000));
+                // Scheduled departure/arrival estimate (delayMinutes added dynamically in UI)
+                departureTime = new Date(now + 10 * 60 * 1000);
                 arrivalTime = new Date(departureTime.getTime() + (distanceKm > 0 ? (distanceKm / 750) * 3600 * 1000 : 60 * 60 * 1000));
             } else {
                 status = "Landed";
@@ -504,6 +582,7 @@ function parseFlightRadar24Data(raw) {
         }
 
         const hex = (flightArr[0] || '').trim().toUpperCase();
+        const durationMs = Math.max(0, Math.round(arrivalTime.getTime() - departureTime.getTime()));
 
         parsedFlights.push({
             id: `LIVE-${flightNo}-${key}`,
@@ -521,7 +600,7 @@ function parseFlightRadar24Data(raw) {
             origin: origin,
             dest: dest,
             distanceKm: Math.round(distanceKm),
-            durationMs: Math.round(progress * 60 * 60 * 1000 + (1 - progress) * 60 * 60 * 1000), // estimated
+            durationMs: durationMs,
             departureTime: departureTime,
             arrivalTime: arrivalTime,
             status: status,
@@ -543,9 +622,27 @@ function parseFlightRadar24Data(raw) {
 
 // Start HTTP Server
 const server = http.createServer((req, res) => {
-    let safeUrl = req.url.split('?')[0];
-    if (safeUrl.includes('..')) {
-        res.writeHead(403);
+    if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type'
+        });
+        res.end();
+        return;
+    }
+
+    let safeUrl;
+    try {
+        safeUrl = decodeURIComponent((req.url || '/').split('?')[0]);
+    } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.end('Bad Request');
+        return;
+    }
+
+    if (safeUrl.includes('..') || safeUrl.includes('\0')) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
         res.end('Forbidden');
         return;
     }
@@ -556,86 +653,84 @@ const server = http.createServer((req, res) => {
         
         // Serve cached version if fresh
         if (fr24Cache.data && (now - fr24Cache.timestamp < CACHE_TTL_MS)) {
-            res.writeHead(200, { 
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
-            });
             const bookedFlights = generateBookedScheduledFlights(now);
             const combinedFlights = [...fr24Cache.data, ...bookedFlights];
-            res.end(JSON.stringify({ 
+            sendJsonResponse(req, res, { 
                 success: true, 
                 fallback: false,
                 cached: true,
                 flightsCount: combinedFlights.length,
                 flights: combinedFlights 
-            }));
+            });
             return;
         }
 
-        fetchFlightRadar24Data()
-            .then(data => {
-                const flights = parseFlightRadar24Data(data);
-                
-                if (flights.length === 0 && fr24Cache.data && fr24Cache.data.length > 0) {
-                    throw new Error("FlightRadar24 returned empty feed");
-                }
-                
-                fr24Cache.data = flights;
-                fr24Cache.timestamp = now;
-
-                const bookedFlights = generateBookedScheduledFlights(now);
-                const combinedFlights = [...flights, ...bookedFlights];
-
-                res.writeHead(200, { 
-                    'Content-Type': 'application/json',
-                    'Access-Control-Allow-Origin': '*' 
+        // Deduplicate concurrent upstream FR24 requests
+        if (!inFlightFr24Promise) {
+            inFlightFr24Promise = fetchFlightRadar24Data()
+                .then(data => {
+                    const flights = parseFlightRadar24Data(data);
+                    if (flights.length === 0 && fr24Cache.data && fr24Cache.data.length > 0) {
+                        throw new Error("FlightRadar24 returned empty feed");
+                    }
+                    fr24Cache.data = flights;
+                    fr24Cache.timestamp = Date.now();
+                    return flights;
+                })
+                .finally(() => {
+                    inFlightFr24Promise = null;
                 });
-                res.end(JSON.stringify({ 
+        }
+
+        inFlightFr24Promise
+            .then(flights => {
+                const bookedFlights = generateBookedScheduledFlights(Date.now());
+                const combinedFlights = [...flights, ...bookedFlights];
+                sendJsonResponse(req, res, { 
                     success: true, 
                     fallback: false,
                     cached: false,
                     flightsCount: combinedFlights.length,
                     flights: combinedFlights 
-                }));
+                });
             })
             .catch(err => {
                 console.log("FlightRadar24 fetch failed, using fallback metrics:", err.message);
                 
                 if (fr24Cache.data) {
-                    res.writeHead(200, { 
-                        'Content-Type': 'application/json',
-                        'Access-Control-Allow-Origin': '*'
-                    });
-                    const bookedFlights = generateBookedScheduledFlights(now);
+                    const bookedFlights = generateBookedScheduledFlights(Date.now());
                     const combinedFlights = [...fr24Cache.data, ...bookedFlights];
-                    res.end(JSON.stringify({ 
+                    sendJsonResponse(req, res, { 
                         success: true, 
                         fallback: false,
                         cached: true,
                         stale: true,
                         flightsCount: combinedFlights.length,
                         flights: combinedFlights 
-                    }));
+                    });
                     return;
                 }
 
-                res.writeHead(200, { 
-                    'Content-Type': 'application/json',
-                    'Access-Control-Allow-Origin': '*'
-                });
-                res.end(JSON.stringify({ 
+                sendJsonResponse(req, res, { 
                     success: false, 
                     fallback: true, 
                     error: err.message,
                     flights: [] 
-                }));
+                });
             });
         return;
     }
 
     // 2. API Route: Fetch Enriched Aircraft & Route Details
     if (safeUrl === '/api/aircraft-details') {
-        const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
+        let parsedUrl;
+        try {
+            parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
+        } catch (e) {
+            sendJsonResponse(req, res, { success: false, error: 'Invalid query URL' }, 400);
+            return;
+        }
+
         const hex = (parsedUrl.searchParams.get('hex') || '').trim().toUpperCase();
         const callsign = (parsedUrl.searchParams.get('callsign') || '').trim().toUpperCase();
         const type = (parsedUrl.searchParams.get('type') || '').trim().toUpperCase();
@@ -647,127 +742,172 @@ const server = http.createServer((req, res) => {
         if (aircraftDetailsCache.has(cacheKey)) {
             const cachedItem = aircraftDetailsCache.get(cacheKey);
             if (now - cachedItem.timestamp < AIRCRAFT_CACHE_TTL_MS) {
-                res.writeHead(200, {
-                    'Content-Type': 'application/json',
-                    'Access-Control-Allow-Origin': '*'
-                });
-                res.end(JSON.stringify({
+                sendJsonResponse(req, res, {
                     success: true,
                     cached: true,
                     data: cachedItem.data
-                }));
+                });
                 return;
             }
+            aircraftDetailsCache.delete(cacheKey);
         }
 
-        // Fetch HexDB info for hex & route concurrently
-        Promise.all([
-            hex ? fetchHexDBAircraft(hex) : Promise.resolve(null),
-            callsign ? fetchHexDBRoute(callsign) : Promise.resolve(null)
-        ]).then(async ([hexData, routeData]) => {
-            const resolvedReg = (hexData && hexData.Registration) ? hexData.Registration : reg;
-            const resolvedManufacturer = (hexData && hexData.Manufacturer) ? hexData.Manufacturer : '';
-            const resolvedType = (hexData && hexData.ICAOTypeCode) ? hexData.ICAOTypeCode : type;
-            const resolvedModel = (hexData && hexData.Type) ? hexData.Type : '';
-            const registeredOwners = (hexData && hexData.RegisteredOwners) ? hexData.RegisteredOwners : '';
-            const operatorCode = (hexData && hexData.OperatorFlagCode) ? hexData.OperatorFlagCode : '';
+        // Deduplicate concurrent detail requests for the same aircraft
+        let detailPromise = inFlightDetailsPromises.get(cacheKey);
+        if (!detailPromise) {
+            detailPromise = Promise.all([
+                hex ? fetchHexDBAircraft(hex) : Promise.resolve(null),
+                callsign ? fetchHexDBRoute(callsign) : Promise.resolve(null)
+            ]).then(async ([hexData, routeData]) => {
+                const resolvedReg = (hexData && hexData.Registration) ? hexData.Registration : reg;
+                const resolvedManufacturer = (hexData && hexData.Manufacturer) ? hexData.Manufacturer : '';
+                const resolvedType = (hexData && hexData.ICAOTypeCode) ? hexData.ICAOTypeCode : type;
+                const resolvedModel = (hexData && hexData.Type) ? hexData.Type : '';
+                const registeredOwners = (hexData && hexData.RegisteredOwners) ? hexData.RegisteredOwners : '';
+                const operatorCode = (hexData && hexData.OperatorFlagCode) ? hexData.OperatorFlagCode : '';
 
-            // Resolve rich aircraft technical specifications
-            const specs = getAircraftSpecs ? getAircraftSpecs(resolvedType, resolvedModel) : null;
+                // Resolve rich aircraft technical specifications
+                const specs = getAircraftSpecs ? getAircraftSpecs(resolvedType, resolvedModel) : null;
 
-            // Fetch aircraft photo from Wikimedia
-            const photoData = await fetchAircraftPhoto(
-                resolvedReg,
-                registeredOwners,
-                resolvedModel || (specs ? specs.name : resolvedType)
-            );
+                // Fetch aircraft photo from Wikimedia
+                const photoData = await fetchAircraftPhoto(
+                    resolvedReg,
+                    registeredOwners,
+                    resolvedModel || (specs ? specs.name : resolvedType)
+                );
 
-            const enrichedPayload = {
-                hex: hex || (hexData ? hexData.ModeS : ''),
-                registration: resolvedReg,
-                manufacturer: resolvedManufacturer || (specs ? specs.manufacturer : 'Aviation Manufacturer'),
-                modelName: resolvedModel || (specs ? specs.name : resolvedType),
-                icaoType: resolvedType,
-                registeredOwners: registeredOwners || (operatorCode ? `Operator Code: ${operatorCode}` : 'Commercial Air Transport'),
-                operatorCode: operatorCode,
-                specs: specs,
-                route: routeData ? routeData.route : null,
-                photo: photoData ? photoData.url : null,
-                photoTitle: photoData ? photoData.title : null
-            };
+                const enrichedPayload = {
+                    hex: hex || (hexData ? hexData.ModeS : ''),
+                    registration: resolvedReg,
+                    manufacturer: resolvedManufacturer || (specs ? specs.manufacturer : 'Aviation Manufacturer'),
+                    modelName: resolvedModel || (specs ? specs.name : resolvedType),
+                    icaoType: resolvedType,
+                    registeredOwners: registeredOwners || (operatorCode ? `Operator Code: ${operatorCode}` : 'Commercial Air Transport'),
+                    operatorCode: operatorCode,
+                    specs: specs,
+                    route: routeData ? routeData.route : null,
+                    photo: photoData ? photoData.url : null,
+                    photoTitle: photoData ? photoData.title : null
+                };
 
-            aircraftDetailsCache.set(cacheKey, {
-                data: enrichedPayload,
-                timestamp: now
+                aircraftDetailsCache.set(cacheKey, {
+                    data: enrichedPayload,
+                    timestamp: Date.now()
+                });
+
+                if (aircraftDetailsCache.size > 2000) {
+                    const oldest = aircraftDetailsCache.keys().next().value;
+                    aircraftDetailsCache.delete(oldest);
+                }
+
+                return enrichedPayload;
+            }).finally(() => {
+                inFlightDetailsPromises.delete(cacheKey);
             });
+            inFlightDetailsPromises.set(cacheKey, detailPromise);
+        }
 
-            if (aircraftDetailsCache.size > 2000) {
-                const oldest = aircraftDetailsCache.keys().next().value;
-                aircraftDetailsCache.delete(oldest);
-            }
+        detailPromise
+            .then(enrichedPayload => {
+                sendJsonResponse(req, res, {
+                    success: true,
+                    cached: false,
+                    data: enrichedPayload
+                });
+            })
+            .catch(err => {
+                const fallbackSpecs = getAircraftSpecs ? getAircraftSpecs(type, '') : null;
+                const fallbackPayload = {
+                    hex: hex,
+                    registration: reg,
+                    manufacturer: fallbackSpecs ? fallbackSpecs.manufacturer : 'Aviation Manufacturer',
+                    modelName: fallbackSpecs ? fallbackSpecs.name : type,
+                    icaoType: type,
+                    registeredOwners: 'Commercial Air Transport',
+                    operatorCode: '',
+                    specs: fallbackSpecs,
+                    route: null
+                };
 
-            res.writeHead(200, {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
+                sendJsonResponse(req, res, {
+                    success: true,
+                    fallback: true,
+                    error: err.message,
+                    data: fallbackPayload
+                });
             });
-            res.end(JSON.stringify({
-                success: true,
-                cached: false,
-                data: enrichedPayload
-            }));
-        }).catch(err => {
-            const fallbackSpecs = getAircraftSpecs ? getAircraftSpecs(type, '') : null;
-            const fallbackPayload = {
-                hex: hex,
-                registration: reg,
-                manufacturer: fallbackSpecs ? fallbackSpecs.manufacturer : 'Aviation Manufacturer',
-                modelName: fallbackSpecs ? fallbackSpecs.name : type,
-                icaoType: type,
-                registeredOwners: 'Commercial Air Transport',
-                operatorCode: '',
-                specs: fallbackSpecs,
-                route: null
-            };
-
-            res.writeHead(200, {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*'
-            });
-            res.end(JSON.stringify({
-                success: true,
-                fallback: true,
-                error: err.message,
-                data: fallbackPayload
-            }));
-        });
         return;
     }
 
-    // 3. Static File Server
-    let filePath = path.join(__dirname, safeUrl === '/' ? 'index.html' : safeUrl);
-    const extname = path.extname(filePath);
-    let contentType = MIME_TYPES[extname] || 'application/octet-stream';
+    // 3. Static File Server (with path containment, gzip & caching)
+    const relPath = safeUrl === '/' ? 'index.html' : safeUrl.replace(/^\/+/, '');
+    const rootDir = path.resolve(__dirname);
+    const filePath = path.resolve(rootDir, relPath);
+
+    if (!filePath.startsWith(rootDir + path.sep) && filePath !== rootDir) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
+        return;
+    }
+
+    const extname = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[extname] || 'application/octet-stream';
 
     fs.readFile(filePath, (error, content) => {
         if (error) {
-            if (error.code === 'ENOENT') {
+            if (error.code === 'ENOENT' || error.code === 'EISDIR') {
                 res.writeHead(404, { 'Content-Type': 'text/plain' });
                 res.end('404 Not Found');
             } else {
-                res.writeHead(500);
+                res.writeHead(500, { 'Content-Type': 'text/plain' });
                 res.end(`Server Error: ${error.code}`);
             }
+            return;
+        }
+
+        const headers = { 'Content-Type': contentType };
+        if (extname === '.html') {
+            headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
+            headers['Pragma'] = 'no-cache';
+            headers['Expires'] = '0';
+        } else if ((req.url || '').includes('?v=')) {
+            headers['Cache-Control'] = 'public, max-age=31536000, immutable';
         } else {
-            const headers = { 'Content-Type': contentType };
-            if (extname === '.html') {
-                headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
-                headers['Pragma'] = 'no-cache';
-                headers['Expires'] = '0';
-            }
+            headers['Cache-Control'] = 'public, max-age=3600';
+        }
+
+        if (req.method === 'HEAD') {
+            headers['Content-Length'] = content.length;
             res.writeHead(200, headers);
-            res.end(content, 'utf-8');
+            res.end();
+            return;
+        }
+
+        const acceptEncoding = req.headers['accept-encoding'] || '';
+        if (COMPRESSIBLE_EXTS.has(extname) && content.length > 1024 && acceptEncoding.includes('gzip')) {
+            zlib.gzip(content, (gzipErr, compressed) => {
+                if (res.writableEnded) return;
+                if (gzipErr) {
+                    res.writeHead(200, headers);
+                    res.end(content);
+                    return;
+                }
+                headers['Content-Encoding'] = 'gzip';
+                headers['Vary'] = 'Accept-Encoding';
+                res.writeHead(200, headers);
+                res.end(compressed);
+            });
+        } else {
+            res.writeHead(200, headers);
+            res.end(content);
         }
     });
+});
+
+server.on('clientError', (err, socket) => {
+    if (socket && socket.writable) {
+        socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    }
 });
 
 server.listen(PORT, () => {

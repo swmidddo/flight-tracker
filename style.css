@@ -3,9 +3,13 @@
 
 :root {
     --bg-darkest: #04070c;
+    --bg-dark: #0a0f1a;
     --bg-darker: #0b0f19;
     --bg-glass: rgba(11, 15, 25, 0.65);
     --bg-glass-hover: rgba(18, 25, 41, 0.8);
+    --drawer-bg: rgba(10, 15, 26, 0.96);
+    --drawer-mobile-bg: #080c14;
+    --map-control-bg: rgba(15, 23, 42, 0.78);
     
     --border-glass: rgba(255, 255, 255, 0.05);
     --border-focus: rgba(6, 182, 212, 0.4);
@@ -15,6 +19,7 @@
     --text-muted: #64748b;
     
     --cyan: #06b6d4;
+    --blue: #3b82f6;
     --cyan-glow: rgba(6, 182, 212, 0.35);
     
     --amber: #f59e0b;
@@ -43,9 +48,13 @@
 
 body.light-mode {
     --bg-darkest: #f1f5f9;
+    --bg-dark: #ffffff;
     --bg-darker: #ffffff;
     --bg-glass: rgba(255, 255, 255, 0.75);
     --bg-glass-hover: rgba(241, 245, 249, 0.9);
+    --drawer-bg: rgba(255, 255, 255, 0.96);
+    --drawer-mobile-bg: #ffffff;
+    --map-control-bg: rgba(255, 255, 255, 0.88);
     
     --border-glass: rgba(15, 23, 42, 0.08);
     --border-focus: rgba(6, 182, 212, 0.6);
@@ -55,6 +64,7 @@ body.light-mode {
     --text-muted: #64748b;
     
     --cyan: #0891b2;
+    --blue: #2563eb;
     --cyan-glow: rgba(8, 145, 178, 0.15);
     
     --amber: #d97706;
@@ -211,25 +221,10 @@ h1 {
     gap: 5px;
 }
 
-.live-badge::before {
-    content: '';
-    width: 6px;
-    height: 6px;
-    background: var(--cyan);
-    border-radius: 50%;
-    box-shadow: 0 0 6px var(--cyan);
-    animation: beacon 1.2s infinite;
-}
-
 .live-badge.sim-badge {
     background: rgba(139, 92, 246, 0.1);
     color: var(--violet);
     border-color: rgba(139, 92, 246, 0.25);
-}
-
-.live-badge.sim-badge::before {
-    background: var(--violet);
-    box-shadow: 0 0 6px var(--violet);
 }
 
 /* Tab buttons */
@@ -363,8 +358,8 @@ h1 {
     background-color: var(--bg-darkest) !important;
 }
 
-/* Google Maps Dark Mode Filter */
-body:not(.light-mode) .leaflet-tile {
+/* Google Maps Dark Mode Filter (only invert Google Roadmap tiles, never Dark/Satellite/Weather tiles) */
+body:not(.light-mode) .roadmap-tile-layer .leaflet-tile {
     filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
 }
 
@@ -882,7 +877,7 @@ body.mobile-optimized .plane-icon-div svg {
     font-family: var(--font-mono);
     font-size: 1rem;
     font-weight: 700;
-    color: #fff;
+    color: var(--text-primary);
 }
 
 .card-city {
@@ -1055,7 +1050,7 @@ body.mobile-optimized .plane-icon-div svg {
     left: 20px;
     width: 440px;
     max-width: calc(100% - 40px);
-    background: rgba(10, 15, 26, 0.96);
+    background: var(--drawer-bg);
     backdrop-filter: blur(24px);
     border: 1px solid var(--border-glass);
     border-radius: 16px;
@@ -1248,7 +1243,7 @@ body.mobile-optimized .plane-icon-div svg {
 .hub-title {
     font-weight: 700;
     font-size: 0.88rem;
-    color: #fff;
+    color: var(--text-primary);
     display: flex;
     align-items: baseline;
     gap: 6px;
@@ -1309,7 +1304,7 @@ body.mobile-optimized .plane-icon-div svg {
 .hub-time-val {
     font-family: var(--font-mono);
     font-weight: 600;
-    color: #fff;
+    color: var(--text-primary);
 }
 
 .hub-filter-btn {
@@ -1350,7 +1345,7 @@ body.mobile-optimized .plane-icon-div svg {
     font-family: var(--font-mono);
     font-size: 1.6rem;
     font-weight: 700;
-    color: #fff;
+    color: var(--text-primary);
     line-height: 1;
 }
 
@@ -1632,12 +1627,6 @@ body.mobile-optimized .plane-icon-div svg {
     margin-bottom: 16px;
 }
 
-@media (max-width: 600px) {
-    .metrics-grid {
-        grid-template-columns: repeat(3, 1fr);
-    }
-}
-
 .metric-card {
     background: rgba(255,255,255,0.015);
     border: 1px solid var(--border-glass);
@@ -1728,7 +1717,7 @@ body.mobile-optimized .plane-icon-div svg {
 }
 
 .specs-owner-row .specs-val {
-    color: #ffffff;
+    color: var(--text-primary);
     font-weight: 600;
 }
 
@@ -2033,7 +2022,7 @@ body.mobile-optimized .plane-icon-div svg {
         border-radius: 20px 20px 0 0;
         padding: 8px 14px calc(14px + env(safe-area-inset-bottom));
         max-height: 42vh !important; /* Compact sheet: leaves top 58% of screen unobstructed for the map & aircraft */
-        background: #080c14 !important; /* Solid high-contrast dark background to eliminate map text bleedthrough */
+        background: var(--drawer-mobile-bg) !important; /* Solid high-contrast background to eliminate map text bleedthrough */
         border: 1px solid var(--border-glass);
         border-bottom: none;
         box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.85);
@@ -2093,14 +2082,14 @@ body.mobile-optimized .plane-icon-div svg {
     left: 20px;
     z-index: 1000;
     display: flex;
-    background: rgba(15, 23, 42, 0.75);
+    background: var(--map-control-bg);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
     border: 1px solid var(--border-glass);
     border-radius: 8px;
     padding: 3px;
     gap: 4px;
-    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 4px 15px var(--shadow-popup);
 }
 
 .theme-btn {
@@ -2257,33 +2246,26 @@ body.mobile-optimized .plane-icon-div svg {
     font-weight: 600;
 }
 
-/* Telemetry drawer action buttons styling */
-.drawer-actions {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-}
-
-.share-drawer-btn {
-    background: rgba(6, 182, 212, 0.1);
-    border: 1px solid rgba(6, 182, 212, 0.25);
+/* Load More Flights Button */
+.load-more-flights-btn {
+    width: 100%;
+    padding: 10px 14px;
+    margin-top: 4px;
+    background: var(--bg-tint-normal);
+    border: 1px solid var(--border-glass);
+    border-radius: 8px;
     color: var(--cyan);
-    padding: 6px 12px;
-    border-radius: 6px;
     font-family: var(--font-sans);
-    font-size: 0.72rem;
+    font-size: 0.78rem;
     font-weight: 700;
     cursor: pointer;
     transition: all 0.2s ease;
-    display: flex;
-    align-items: center;
-    gap: 4px;
+    flex-shrink: 0;
 }
 
-.share-drawer-btn:hover {
-    background: rgba(6, 182, 212, 0.2);
+.load-more-flights-btn:hover {
+    background: rgba(6, 182, 212, 0.12);
     border-color: var(--cyan);
-    color: var(--text-primary);
 }
 
 /* Plane climbing/descending directional trend badges */

@@ -5422,7 +5422,7 @@ const AIRPORTS = {
         "code": "XCH",
         "name": "Christmas Island Airport",
         "city": "Christmas Island",
-        "state": "WA",
+        "state": "Western Australia",
         "lat": -10.4506,
         "lon": 105.6903,
         "timezone": "Indian/Christmas"

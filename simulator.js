@@ -4,21 +4,24 @@
  */
 
 class FlightSimulator {
-    constructor() {
+    constructor(options = {}) {
         this.flights = [];
         this.simSpeed = 10; // Default: 10x real-time
         this.lastUpdate = Date.now();
         this.onFlightUpdate = null;
         this.systemLog = [];
+        this._idCounter = 0;
 
         // Connect to shared databases
-        this.airports = window.AIRPORTS;
-        this.airlines = window.AIRLINES;
+        this.airports = (typeof window !== 'undefined' && window.AIRPORTS) ? window.AIRPORTS : {};
+        this.airlines = (typeof window !== 'undefined' && window.AIRLINES) ? window.AIRLINES : {};
 
         this.EARTH_RADIUS_KM = 6371;
         this.KNOTS_TO_KMH = 1.852;
 
-        this.initSimulation();
+        if (options.autoInit !== false) {
+            this.initSimulation();
+        }
     }
 
     log(message) {
@@ -154,7 +157,7 @@ class FlightSimulator {
         }
 
         return {
-            id: `${flightNo}-${departureTime.getTime()}`,
+            id: `${flightNo}-${departureTime.getTime()}-${++this._idCounter}`,
             flightNo: flightNo,
             airline: airline.name,
             airlineCode: airlineKey,
@@ -178,6 +181,7 @@ class FlightSimulator {
             currentAlt: 0,
             currentSpeed: 0,
             currentHeading: 0,
+            verticalRate: 0,
             history: []
         };
     }
@@ -201,6 +205,7 @@ class FlightSimulator {
                 flight.currentLon = flight.origin.lon;
                 flight.currentAlt = 0;
                 flight.currentSpeed = 0;
+                flight.verticalRate = 0;
                 flight.currentHeading = this.getBearing(flight.origin.lat, flight.origin.lon, flight.dest.lat, flight.dest.lon);
 
                 const msToDep = adjustedDepTime - now;
@@ -209,7 +214,7 @@ class FlightSimulator {
                 } else if (flight.status !== "Delayed") {
                     flight.status = "Scheduled";
                 }
-            } else if (now >= adjustedDepTime && now < adjustedArrTime) {
+            } else if (now >= adjustedDepTime && now < adjustedArrTime && totalDuration > 0) {
                 // Active
                 flight.progress = flightTimeElapsed / totalDuration;
                 flight.status = "En Route";
@@ -220,8 +225,9 @@ class FlightSimulator {
                     flight.progress
                 );
 
-                const bearing = this.getBearing(flight.currentLat, flight.currentLon, pos.lat, pos.lon);
-                if (bearing !== 0) flight.currentHeading = bearing;
+                if (pos.lat !== flight.currentLat || pos.lon !== flight.currentLon) {
+                    flight.currentHeading = this.getBearing(flight.currentLat, flight.currentLon, pos.lat, pos.lon);
+                }
 
                 flight.currentLat = pos.lat;
                 flight.currentLon = pos.lon;
@@ -241,6 +247,7 @@ class FlightSimulator {
                 flight.currentLon = flight.dest.lon;
                 flight.currentAlt = 0;
                 flight.currentSpeed = 0;
+                flight.verticalRate = 0;
                 flight.status = "Landed";
             }
         });
@@ -335,10 +342,10 @@ class FlightSimulator {
         const arrivalTime = new Date(departureTime.getTime() + durationMs);
 
         const newFlight = {
-            id: `${data.flightNo.toUpperCase()}-${departureTime.getTime()}`,
+            id: `${data.flightNo.toUpperCase()}-${departureTime.getTime()}-${++this._idCounter}`,
             flightNo: data.flightNo.toUpperCase(),
             airline: airline.name,
-            airlineCode: airline.code,
+            airlineCode: data.airlineKey || airline.code,
             airlineColor: airline.color,
             aircraftType: aircraft.type,
             maxAltitude: aircraft.cruiseAltFt,
@@ -357,6 +364,7 @@ class FlightSimulator {
             currentAlt: 0,
             currentSpeed: 0,
             currentHeading: this.getBearing(origin.lat, origin.lon, dest.lat, dest.lon),
+            verticalRate: 0,
             history: [],
             isUserFlight: true
         };

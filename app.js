@@ -15,9 +15,53 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '7.9';
+    const APP_VERSION = '8.0';
+
+    function compareVersions(a, b) {
+        const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
+        const pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
+        const len = Math.max(pa.length, pb.length);
+        for (let i = 0; i < len; i++) {
+            const diff = (pa[i] || 0) - (pb[i] || 0);
+            if (diff !== 0) return diff;
+        }
+        return 0;
+    }
+
+    function escapeHtml(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function formatAircraftModelName(manufacturer, modelName) {
+        const cleanModel = (modelName || '').trim();
+        const cleanMfg = (manufacturer || '').trim();
+        if (!cleanModel) return cleanMfg || 'Commercial Aircraft';
+        if (!cleanMfg || cleanMfg === 'Aviation Manufacturer') return cleanModel;
+        const mfgFirstWord = cleanMfg.split(/[\s/]+/)[0].toLowerCase();
+        if (cleanModel.toLowerCase().includes(cleanMfg.toLowerCase()) ||
+            (mfgFirstWord.length >= 3 && cleanModel.toLowerCase().startsWith(mfgFirstWord))) {
+            return cleanModel;
+        }
+        return `${cleanMfg} ${cleanModel}`;
+    }
+
+    function deterministicUnitRand(seedStr) {
+        let hash = 2166136261;
+        for (let i = 0; i < seedStr.length; i++) {
+            hash ^= seedStr.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+        return ((hash >>> 0) % 10000) / 10000;
+    }
     
     function checkForUpdates() {
+        if (document.hidden) return;
         fetch('index.html?t=' + Date.now())
             .then(response => {
                 if (!response.ok) return '';
@@ -26,7 +70,7 @@ document.addEventListener('DOMContentLoaded', () => {
             .then(html => {
                 if (!html) return;
                 const match = html.match(/src="app\.js\?v=([0-9.]+)"/);
-                if (match && match[1] && parseFloat(match[1]) > parseFloat(APP_VERSION)) {
+                if (match && match[1] && compareVersions(match[1], APP_VERSION) > 0) {
                     console.log(`New version detected: ${match[1]}. Reloading...`);
                     const toast = document.createElement('div');
                     toast.style.position = 'fixed';
@@ -99,14 +143,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // 1. Theme Configuration
     const savedTheme = safeStorage.getItem('theme', 'dark');
     const isLightInitial = savedTheme === 'light';
+    function syncThemeColorMeta(isLight) {
+        const color = isLight ? '#f1f5f9' : '#030508';
+        document.querySelectorAll('meta[name="theme-color"]').forEach(meta => {
+            meta.setAttribute('content', color);
+        });
+    }
     if (isLightInitial) {
         document.body.classList.add('light-mode');
         const themeBtn = document.getElementById('btn-theme-toggle');
         if (themeBtn) themeBtn.textContent = '☀️';
-        const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-        if (metaThemeColor) {
-            metaThemeColor.setAttribute('content', '#f1f5f9');
-        }
+        syncThemeColorMeta(true);
     }
 
     // 2. Map Initialization
@@ -117,12 +164,19 @@ document.addEventListener('DOMContentLoaded', () => {
         attributionControl: false
     });
 
-    // Setup a ResizeObserver on the map element to dynamically adapt Leaflet canvas on layout shifts (e.g. reloads)
-    const mapElement = document.getElementById('map');
-    if (mapElement && typeof ResizeObserver !== 'undefined') {
-        const observer = new ResizeObserver(() => {
+    let resizeRafId = null;
+    function scheduleMapResize() {
+        if (resizeRafId !== null) return;
+        resizeRafId = requestAnimationFrame(() => {
+            resizeRafId = null;
             map.invalidateSize();
         });
+    }
+
+    // Setup a ResizeObserver on the map element to dynamically adapt Leaflet canvas on layout shifts
+    const mapElement = document.getElementById('map');
+    if (mapElement && typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(scheduleMapResize);
         observer.observe(mapElement);
     }
 
@@ -141,6 +195,7 @@ document.addEventListener('DOMContentLoaded', () => {
         maxZoom: 20,
         minZoom: 3,
         subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+        className: 'roadmap-tile-layer',
         attribution: '&copy; Google Maps'
     });
 
@@ -199,6 +254,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // 2. Global State Variables
     let selectedFlightId = null;
     let selectedAirportCode = null;
+    let prevSelectedAirportCode = null;
     let selectedAirportFidsTab = 'departures';
 
     // Load persisted preferences safely
@@ -214,7 +270,11 @@ document.addEventListener('DOMContentLoaded', () => {
     let useNauticalUnits = safeStorage.getItem('pref_useNauticalUnits', 'false') === 'true';
     let isFollowingAircraft = false;
     let weatherRadarLayer = null;
+    let weatherRadarRequestId = 0;
     let fetchFailCount = 0;
+
+    const SIDEBAR_PAGE_SIZE = 80;
+    let sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
 
     let liveFlights = [];
     let userFlights = [];
@@ -225,10 +285,24 @@ document.addEventListener('DOMContentLoaded', () => {
     const airportMarkers = {};
     let routeSolidLine = null;
     let routeDashedLine = null;
+    let routeRenderedFlightId = null;
+    let routeRenderedTrailColor = null;
+    let routeRenderedDashedColor = null;
     let airportConnectionLines = [];
 
-    // Initialize Flight Simulator Engine
-    const simulator = new window.FlightSimulator();
+    // Precompute O(1) IATA -> ICAO airline lookup map
+    const IATA_TO_AIRLINE_KEY = new Map();
+    if (window.AIRLINES) {
+        Object.keys(window.AIRLINES).forEach(icao => {
+            const code = window.AIRLINES[icao] && window.AIRLINES[icao].code;
+            if (code && !IATA_TO_AIRLINE_KEY.has(code)) {
+                IATA_TO_AIRLINE_KEY.set(code, icao);
+            }
+        });
+    }
+
+    // Initialize Flight Simulator Math Utility (skip unused random flight allocation)
+    const simulator = new window.FlightSimulator({ autoInit: false });
 
     // 3. Populate Filter Dropdowns Dynamically
     const selectAirline = document.getElementById('select-airline');
@@ -248,6 +322,11 @@ document.addEventListener('DOMContentLoaded', () => {
         'SYD', 'MEL', 'BNE', 'PER', 'ADL', 'CBR', 'DRW', 'HBA' // Capital Cities
     ]);
 
+    const MEDIUM_REGIONAL_AIRPORTS = new Set([
+        'OOL', 'CNS', 'TSV', 'MKY', 'ROK', 'NTL', 'LST', 'ASP', 'BME', 'PHE', 'KTA', 'AVV', 'MCY',
+        'HBA', 'CBR', 'DRW', 'ADL', 'PER', 'BNE', 'MEL', 'SYD'
+    ]);
+
     function isMajorAirport(code, airport) {
         if (!airport) return false;
         return MAJOR_AU_AIRPORTS.has(code);
@@ -258,29 +337,24 @@ document.addEventListener('DOMContentLoaded', () => {
         const isMobile = window.innerWidth <= 900;
         const mediumThreshold = isMobile ? 6 : 5;
         const smallThreshold = isMobile ? 9 : 8;
-        
-        // Tiered Level-of-Detail Classification
-        const MEDIUM_REGIONAL = new Set([
-            'OOL', 'CNS', 'TSV', 'MKY', 'ROK', 'NTL', 'LST', 'ASP', 'BME', 'PHE', 'KTA', 'AVV', 'MCY', 'HBA', 'CBR', 'DRW', 'ADL', 'PER', 'BNE', 'MEL', 'SYD'
-        ]);
 
         Object.keys(airportMarkers).forEach(code => {
             const marker = airportMarkers[code];
             const airport = window.AIRPORTS[code];
             const isMajor = isMajorAirport(code, airport);
-            const isMedium = MEDIUM_REGIONAL.has(code) || (airport && airport.state === 'INTL');
+            const isMedium = MEDIUM_REGIONAL_AIRPORTS.has(code) || (airport && airport.state === 'INTL');
 
             let shouldBeVisible = false;
             if (code === selectedAirportCode) {
                 shouldBeVisible = true;
+            } else if (mobileOptimized) {
+                shouldBeVisible = false; // Mobile saver hides unselected airport markers
             } else if (isMajor) {
                 shouldBeVisible = true; // Always show capitals
-            } else if (!mobileOptimized) {
-                if (isMedium) {
-                    shouldBeVisible = (zoom >= mediumThreshold); // Show medium/international hubs at zoom 5+ (6+ on mobile)
-                } else {
-                    shouldBeVisible = (zoom >= smallThreshold); // Show small regional strips only at zoom 8+ (9+ on mobile)
-                }
+            } else if (isMedium) {
+                shouldBeVisible = (zoom >= mediumThreshold); // Show medium/international hubs at zoom 5+ (6+ on mobile)
+            } else {
+                shouldBeVisible = (zoom >= smallThreshold); // Show small regional strips only at zoom 8+ (9+ on mobile)
             }
             
             const isCurrentlyOnMap = map.hasLayer(marker);
@@ -296,34 +370,57 @@ document.addEventListener('DOMContentLoaded', () => {
     // Update visibility on map zoom
     map.on('zoomend', updateAirportMarkersVisibility);
 
-    function getAirportTimezone(state) {
-        if (state === 'WA') return { tz: 'Australia/Perth', label: 'AWST (UTC+8)' };
-        if (state === 'SA') return { tz: 'Australia/Adelaide', label: 'ACST (UTC+9:30)' };
-        if (state === 'NT') return { tz: 'Australia/Darwin', label: 'ACST (UTC+9:30)' };
-        return { tz: 'Australia/Sydney', label: 'AEST (UTC+10)' };
+    function getAirportTimezone(airport) {
+        if (airport && airport.timezone) {
+            return airport.timezone;
+        }
+        const state = (airport && airport.state) || '';
+        if (state === 'Western Australia' || state === 'WA') return 'Australia/Perth';
+        if (state === 'South Australia' || state === 'SA') return 'Australia/Adelaide';
+        if (state === 'Northern-Territory' || state === 'NT') return 'Australia/Darwin';
+        if (state === 'Queensland' || state === 'QLD') return 'Australia/Brisbane';
+        if (state === 'Tasmania' || state === 'TAS') return 'Australia/Hobart';
+        if (state === 'Victoria' || state === 'VIC') return 'Australia/Melbourne';
+        return 'Australia/Sydney';
     }
 
     function buildAirportPopupContent(airport) {
         const list = getActiveRouteList();
-        const deps = list.filter(f => f.origin && f.origin.code === airport.code && f.status !== 'Landed').length;
-        const arrs = list.filter(f => f.dest && f.dest.code === airport.code && f.status !== 'Landed').length;
+        let deps = 0;
+        let arrs = 0;
+        for (let i = 0; i < list.length; i++) {
+            const f = list[i];
+            if (f.status === 'Landed') continue;
+            if (f.origin && f.origin.code === airport.code) deps++;
+            if (f.dest && f.dest.code === airport.code) arrs++;
+        }
         
-        const tzInfo = getAirportTimezone(airport.state);
+        const tz = getAirportTimezone(airport);
         let timeStr = '--:--';
         try {
-            timeStr = new Date().toLocaleTimeString('en-AU', { timeZone: tzInfo.tz, hour: '2-digit', minute: '2-digit' });
+            timeStr = new Date().toLocaleTimeString('en-AU', {
+                timeZone: tz,
+                hour: '2-digit',
+                minute: '2-digit',
+                timeZoneName: 'short'
+            });
         } catch(e) {
             timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         }
+
+        const safeCode = escapeHtml(airport.code);
+        const safeName = escapeHtml(airport.name);
+        const safeCity = escapeHtml(airport.city);
+        const safeState = escapeHtml(airport.state);
 
         return `
             <div class="airport-hub-popup">
                 <div class="hub-header">
                     <div class="hub-title">
-                        <span>${airport.name}</span>
-                        <span class="hub-code-badge">${airport.code}</span>
+                        <span>${safeName}</span>
+                        <span class="hub-code-badge">${safeCode}</span>
                     </div>
-                    <div class="hub-city">${airport.city}, ${airport.state}</div>
+                    <div class="hub-city">${safeCity}, ${safeState}</div>
                 </div>
                 <div class="hub-stats-row">
                     <div class="hub-stat-item">
@@ -341,9 +438,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
                 <div class="hub-time-row">
                     <span>Local Hub Time:</span>
-                    <strong class="hub-time-val">${timeStr} ${tzInfo.label.split(' ')[0]}</strong>
+                    <strong class="hub-time-val">${escapeHtml(timeStr)}</strong>
                 </div>
-                <button class="hub-filter-btn" onclick="window.selectAirportFromPopup('${airport.code}')">
+                <button class="hub-filter-btn" onclick="window.selectAirportFromPopup('${safeCode}')">
                     ✈ View Hub Flights (${deps + arrs})
                 </button>
             </div>
@@ -441,43 +538,38 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 6. Map Renderer Loop & Filter Helper
     function getFilteredFlights(flights) {
+        // Precompute normalized search query once outside the loop
+        const hasSearch = Boolean(searchFilter && searchFilter.trim());
+        const query = hasSearch ? searchFilter.toLowerCase().trim() : '';
+        let cleanQuery = hasSearch ? query.replace(/\s+/g, '') : '';
+
+        if (hasSearch && window.AIRLINES) {
+            const icaoMatch = cleanQuery.match(/^([a-z]{3})(\d{1,4}[a-z]?)$/i);
+            if (icaoMatch) {
+                const icaoPrefix = icaoMatch[1].toUpperCase();
+                if (window.AIRLINES[icaoPrefix]) {
+                    cleanQuery = (window.AIRLINES[icaoPrefix].code + icaoMatch[2]).toLowerCase();
+                }
+            }
+        }
+
+        const directFlightSearchEnabled = hasSearch && cleanQuery.length >= 3;
+
         return flights.filter(f => {
-            // If there is an active search filter, check if it matches flight identifier or registration
-            let matchesFlightSearchDirectly = false;
-            if (searchFilter) {
-                let query = searchFilter.toLowerCase().trim();
-                let cleanQuery = query.replace(/\s+/g, '');
-                
-                // Normalize cleanQuery to IATA format if it is in ICAO format
-                const icaoMatch = cleanQuery.match(/^([a-z]{3})(\d{1,4}[a-z]?)$/i);
-                if (icaoMatch && window.AIRLINES) {
-                    const icaoPrefix = icaoMatch[1].toUpperCase();
-                    const numPart = icaoMatch[2];
-                    if (window.AIRLINES[icaoPrefix]) {
-                        cleanQuery = (window.AIRLINES[icaoPrefix].code + numPart).toLowerCase();
-                    }
-                }
-
-                if (cleanQuery.length >= 3) {
-                    const flightNo = (f.flightNo || '').toLowerCase().replace(/\s+/g, '');
-                    const callsign = (f.callsign || '').toLowerCase().replace(/\s+/g, '');
-                    const reg = (f.registration || '').toLowerCase();
-                    if (flightNo.includes(cleanQuery) || callsign.includes(cleanQuery) || reg.includes(cleanQuery)) {
-                        matchesFlightSearchDirectly = true;
-                    }
+            // If there is an active search filter matching flight identifier or registration, bypass other filters
+            if (directFlightSearchEnabled) {
+                const flightNo = (f.flightNo || '').toLowerCase().replace(/\s+/g, '');
+                const callsign = (f.callsign || '').toLowerCase().replace(/\s+/g, '');
+                const reg = (f.registration || '').toLowerCase();
+                if (flightNo.includes(cleanQuery) || callsign.includes(cleanQuery) || reg.includes(cleanQuery)) {
+                    return true;
                 }
             }
 
-            // If it directly matches the searched flight/registration, bypass other filters so it's always found
-            if (matchesFlightSearchDirectly) {
-                return true;
-            }
-
-            if (hideInternational && (f.origin.state === 'INTL' || f.dest.state === 'INTL')) return false;
+            if (hideInternational && ((f.origin && f.origin.state === 'INTL') || (f.dest && f.dest.state === 'INTL'))) return false;
 
             if (typeFilter !== 'all') {
-                const fType = getFlightType(f);
-                if (fType !== typeFilter) return false;
+                if (getFlightType(f) !== typeFilter) return false;
             }
 
             if (airlineFilter !== 'all' && f.airlineCode !== airlineFilter) return false;
@@ -485,9 +577,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (statusFilter !== 'all') {
                 if (statusFilter === 'delayed' && f.status !== 'Delayed') return false;
                 if (statusFilter === 'landed' && f.status !== 'Landed') return false;
-                if (statusFilter === 'airborne' && !['En Route', 'Climbing', 'Descending'].includes(f.status)) return false;
-                if (statusFilter === 'scheduled' && !['Scheduled', 'Boarding'].includes(f.status)) return false;
-                if (statusFilter === 'booked' && !['Scheduled', 'Boarding', 'Delayed'].includes(f.status)) return false;
+                if (statusFilter === 'airborne' && f.status !== 'En Route' && f.status !== 'Climbing' && f.status !== 'Descending') return false;
+                if (statusFilter === 'scheduled' && f.status !== 'Scheduled' && f.status !== 'Boarding') return false;
+                if (statusFilter === 'booked' && f.status !== 'Scheduled' && f.status !== 'Boarding' && f.status !== 'Delayed') return false;
             }
 
             if (stateFilter !== 'all') {
@@ -497,24 +589,11 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             if (selectedAirportCode) {
-                if (selectedAirportFidsTab === 'departures' && f.origin.code !== selectedAirportCode) return false;
-                if (selectedAirportFidsTab === 'arrivals' && f.dest.code !== selectedAirportCode) return false;
+                if (selectedAirportFidsTab === 'departures' && (!f.origin || f.origin.code !== selectedAirportCode)) return false;
+                if (selectedAirportFidsTab === 'arrivals' && (!f.dest || f.dest.code !== selectedAirportCode)) return false;
             }
 
-            if (searchFilter) {
-                const query = searchFilter.toLowerCase().trim();
-                let cleanQuery = query.replace(/\s+/g, '');
-                
-                // Normalize cleanQuery to IATA format if it is in ICAO format
-                const icaoMatch = cleanQuery.match(/^([a-z]{3})(\d{1,4}[a-z]?)$/i);
-                if (icaoMatch && window.AIRLINES) {
-                    const icaoPrefix = icaoMatch[1].toUpperCase();
-                    const numPart = icaoMatch[2];
-                    if (window.AIRLINES[icaoPrefix]) {
-                        cleanQuery = (window.AIRLINES[icaoPrefix].code + numPart).toLowerCase();
-                    }
-                }
-
+            if (hasSearch) {
                 const flightNo = (f.flightNo || '').toLowerCase().replace(/\s+/g, '');
                 const callsign = (f.callsign || '').toLowerCase().replace(/\s+/g, '');
                 const airline = (f.airline || '').toLowerCase();
@@ -522,21 +601,22 @@ document.addEventListener('DOMContentLoaded', () => {
                 const registration = (f.registration || '').toLowerCase();
                 const aircraftType = (f.aircraftType || '').toLowerCase();
 
-                const matchesNo = flightNo.includes(cleanQuery) || callsign.includes(cleanQuery) || registration.includes(cleanQuery) || flightNo.includes(query) || callsign.includes(query) || registration.includes(query);
-                const matchesAirline = airline.includes(query) || airlineCode.includes(query);
-                const matchesAircraft = aircraftType.includes(query);
+                if (flightNo.includes(cleanQuery) || callsign.includes(cleanQuery) || registration.includes(cleanQuery) ||
+                    flightNo.includes(query) || callsign.includes(query) || registration.includes(query)) return true;
+                if (airline.includes(query) || airlineCode.includes(query)) return true;
+                if (aircraftType.includes(query)) return true;
 
-                const originCode = (f.origin.code || '').toLowerCase();
-                const originCity = (f.origin.city || '').toLowerCase();
-                const originName = (f.origin.name || '').toLowerCase();
-                const matchesOrigin = originCode.includes(query) || originCity.includes(query) || originName.includes(query);
-
-                const destCode = (f.dest.code || '').toLowerCase();
-                const destCity = (f.dest.city || '').toLowerCase();
-                const destName = (f.dest.name || '').toLowerCase();
-                const matchesDest = destCode.includes(query) || destCity.includes(query) || destName.includes(query);
-                
-                if (!matchesNo && !matchesAirline && !matchesAircraft && !matchesOrigin && !matchesDest) return false;
+                if (f.origin) {
+                    if ((f.origin.code || '').toLowerCase().includes(query) ||
+                        (f.origin.city || '').toLowerCase().includes(query) ||
+                        (f.origin.name || '').toLowerCase().includes(query)) return true;
+                }
+                if (f.dest) {
+                    if ((f.dest.code || '').toLowerCase().includes(query) ||
+                        (f.dest.city || '').toLowerCase().includes(query) ||
+                        (f.dest.name || '').toLowerCase().includes(query)) return true;
+                }
+                return false;
             }
 
             return true;
@@ -544,7 +624,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function panMapToFlight(f, animate = true) {
-        if (!f || f.currentLat === undefined || f.currentLon === undefined) return;
+        if (!f || !Number.isFinite(f.currentLat) || !Number.isFinite(f.currentLon)) return;
         const isMobile = window.innerWidth <= 600;
         if (isMobile) {
             const currentZoom = map.getZoom();
@@ -559,20 +639,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Render map plane markers
-    function updateMapLayers(flights) {
-        const filtered = getFilteredFlights(flights);
+    function updateMapLayers(flights, prefiltered = null) {
+        const filtered = prefiltered || getFilteredFlights(flights);
         const visibleIds = new Set();
 
         // Clear selected flight if it gets filtered out
         if (selectedFlightId && !filtered.some(f => f.id === selectedFlightId)) {
             selectedFlightId = null;
+            isFollowingAircraft = false;
         }
 
         filtered.forEach(flight => {
+            if (!Number.isFinite(flight.currentLat) || !Number.isFinite(flight.currentLon)) return;
             visibleIds.add(flight.id);
             const isSelected = flight.id === selectedFlightId;
             const latlng = [flight.currentLat, flight.currentLon];
-            const isScheduled = ['Scheduled', 'Boarding', 'Delayed'].includes(flight.status);
+            const isScheduled = flight.status === 'Scheduled' || flight.status === 'Boarding' || flight.status === 'Delayed';
             const markerColor = getFlightMarkerColor(flight);
 
             if (!planeMarkers[flight.id]) {
@@ -581,7 +663,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     zIndexOffset: isSelected ? 2000 : 500
                 }).addTo(map);
 
-                marker.bindTooltip(flight.flightNo, {
+                marker.bindTooltip(escapeHtml(flight.flightNo), {
                     direction: 'top',
                     offset: [0, -10],
                     className: 'plane-tooltip'
@@ -604,10 +686,11 @@ document.addEventListener('DOMContentLoaded', () => {
                     marker.setLatLng(latlng);
                 }
                 
+                const selectionChanged = marker._lastSelected !== isSelected;
                 // Only call setIcon if the icon properties changed (highly optimized)
                 if (marker._lastHeading !== flight.currentHeading || 
                     marker._lastColor !== markerColor || 
-                    marker._lastSelected !== isSelected ||
+                    selectionChanged ||
                     marker._lastScheduled !== isScheduled ||
                     marker._lastStatus !== flight.status) {
                     
@@ -618,7 +701,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     marker._lastScheduled = isScheduled;
                     marker._lastStatus = flight.status;
                 }
-                marker.setZIndexOffset(isSelected ? 2000 : 500);
+                if (selectionChanged) {
+                    marker.setZIndexOffset(isSelected ? 2000 : 500);
+                }
             }
         });
 
@@ -633,44 +718,69 @@ document.addEventListener('DOMContentLoaded', () => {
         // Follow selected aircraft if mode is active
         if (isFollowingAircraft && selectedFlightId) {
             const trackedFlight = flights.find(item => item.id === selectedFlightId);
-            if (trackedFlight && trackedFlight.status !== 'Landed' && trackedFlight.currentLat && trackedFlight.currentLon) {
+            if (trackedFlight && trackedFlight.status !== 'Landed' && Number.isFinite(trackedFlight.currentLat) && Number.isFinite(trackedFlight.currentLon)) {
                 panMapToFlight(trackedFlight, true);
             }
         }
 
-        // Redraw route lines
+        // Redraw or smoothly update route lines
         renderFlightPathRoute(flights);
     }
 
-    // Render route polylines
-    function renderFlightPathRoute(flights) {
-        if (routeSolidLine) map.removeLayer(routeSolidLine);
-        if (routeDashedLine) map.removeLayer(routeDashedLine);
-        routeSolidLine = null;
-        routeDashedLine = null;
+    function clearFlightPathRoute() {
+        if (routeSolidLine) {
+            map.removeLayer(routeSolidLine);
+            routeSolidLine = null;
+        }
+        if (routeDashedLine) {
+            map.removeLayer(routeDashedLine);
+            routeDashedLine = null;
+        }
+        routeRenderedFlightId = null;
+        routeRenderedTrailColor = null;
+        routeRenderedDashedColor = null;
+    }
 
-        if (!selectedFlightId) return;
+    // Render route polylines (updating in place when same flight to preserve smooth CSS dash animation)
+    function renderFlightPathRoute(flights) {
+        if (!selectedFlightId) {
+            clearFlightPathRoute();
+            return;
+        }
 
         const flight = flights.find(f => f.id === selectedFlightId);
-        if (!flight || flight.status === 'Landed') return;
+        if (!flight || flight.status === 'Landed' || !Number.isFinite(flight.currentLat) || !Number.isFinite(flight.currentLon)) {
+            clearFlightPathRoute();
+            return;
+        }
 
+        const isSameFlight = routeRenderedFlightId === flight.id;
         const currentLoc = [flight.currentLat, flight.currentLon];
-        const hasOrigin = flight.origin.lat !== null && flight.origin.lon !== null;
-        const hasDest = flight.dest.lat !== null && flight.dest.lon !== null;
+        const hasOrigin = flight.origin && flight.origin.lat !== null && flight.origin.lon !== null;
+        const hasDest = flight.dest && flight.dest.lat !== null && flight.dest.lon !== null;
 
-        // Draw dashed line: if origin OR dest is available, draw from startLoc to endLoc.
-        // If origin is missing, draw from currentLoc to destination.
-        // If destination is missing, draw from origin to currentLoc.
+        // Dashed projected route line
         if ((hasOrigin || hasDest) && !mobileOptimized) {
             const startLoc = hasOrigin ? [flight.origin.lat, flight.origin.lon] : currentLoc;
             const endLoc = hasDest ? [flight.dest.lat, flight.dest.lon] : currentLoc;
+            const dashedColor = flight.airlineColor || '#06b6d4';
 
-            routeDashedLine = L.polyline([startLoc, endLoc], {
-                color: flight.airlineColor,
-                weight: 1.5,
-                className: 'flowing-route-line',
-                opacity: 0.45
-            }).addTo(map);
+            if (isSameFlight && routeDashedLine && routeRenderedDashedColor === dashedColor) {
+                routeDashedLine.setLatLngs([startLoc, endLoc]);
+            } else {
+                if (routeDashedLine) map.removeLayer(routeDashedLine);
+                routeDashedLine = L.polyline([startLoc, endLoc], {
+                    color: dashedColor,
+                    weight: 1.5,
+                    className: 'flowing-route-line',
+                    opacity: 0.45
+                }).addTo(map);
+                routeRenderedDashedColor = dashedColor;
+            }
+        } else if (routeDashedLine) {
+            map.removeLayer(routeDashedLine);
+            routeDashedLine = null;
+            routeRenderedDashedColor = null;
         }
 
         let trackPoints = [];
@@ -682,8 +792,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         trackPoints.push(currentLoc);
 
-        // If the path contains only the current position (e.g. unknown origin and no real history points yet),
-        // we project a short history vector backwards along the heading so a solid direction line is visible immediately.
+        // Project short history vector backwards along heading when only current position is available
         if (trackPoints.length < 2 || (trackPoints.length === 2 && trackPoints[0][0] === trackPoints[1][0] && trackPoints[0][1] === trackPoints[1][1])) {
             if (flight.currentSpeed > 20 && flight.currentHeading !== undefined) {
                 const speedKmh = flight.currentSpeed * 1.852;
@@ -712,12 +821,24 @@ document.addEventListener('DOMContentLoaded', () => {
                 trailColor = '#10b981'; // Low-level approach / climb (Emerald)
             }
 
-            routeSolidLine = L.polyline(trackPoints, {
-                color: trailColor,
-                weight: 3.5,
-                opacity: 0.9
-            }).addTo(map);
+            if (isSameFlight && routeSolidLine && routeRenderedTrailColor === trailColor) {
+                routeSolidLine.setLatLngs(trackPoints);
+            } else {
+                if (routeSolidLine) map.removeLayer(routeSolidLine);
+                routeSolidLine = L.polyline(trackPoints, {
+                    color: trailColor,
+                    weight: 3.5,
+                    opacity: 0.9
+                }).addTo(map);
+                routeRenderedTrailColor = trailColor;
+            }
+        } else if (routeSolidLine) {
+            map.removeLayer(routeSolidLine);
+            routeSolidLine = null;
+            routeRenderedTrailColor = null;
         }
+
+        routeRenderedFlightId = flight.id;
     }
 
     function getDelayDetails(delayMinutes) {
@@ -769,8 +890,12 @@ document.addEventListener('DOMContentLoaded', () => {
         return `${seconds}s`;
     }
 
+    const STATUS_SORT_ORDER = { 'Climbing': 1, 'Descending': 1, 'En Route': 1, 'Delayed': 2, 'Boarding': 3, 'Scheduled': 4, 'Landed': 5 };
+    const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const KNOWN_CARRIER_BADGES = new Set(['QF', 'VA', 'JQ', 'ZL']);
+
     // 7. Sidebar dashboard updates
-    function updateSidebar(flights) {
+    function updateSidebar(flights, prefiltered = null) {
         const board = document.getElementById('flights-board');
 
         // Sync active highlighting
@@ -786,44 +911,59 @@ document.addEventListener('DOMContentLoaded', () => {
             banner.style.display = 'none';
         }
 
-        const filtered = getFilteredFlights(flights);
+        const filtered = (prefiltered ? prefiltered.slice() : getFilteredFlights(flights));
 
         filtered.sort((a, b) => {
-            const order = { 'Climbing': 1, 'Descending': 1, 'En Route': 1, 'Delayed': 2, 'Boarding': 3, 'Scheduled': 4, 'Landed': 5 };
-            return (order[a.status] || 9) - (order[b.status] || 9);
+            return (STATUS_SORT_ORDER[a.status] || 9) - (STATUS_SORT_ORDER[b.status] || 9);
         });
 
         let cardsHtml = '';
         if (filtered.length === 0) {
             cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 40px 10px; font-size: 0.85rem;">No flights match the current query.</div>`;
         } else {
-            filtered.forEach(f => {
+            const nowMs = Date.now();
+            const today = new Date(nowMs);
+            const todayDate = today.getDate();
+            const todayMonth = today.getMonth();
+            const todayYear = today.getFullYear();
+
+            // Paginate visible cards to keep DOM lightweight and scrolling silky smooth
+            let renderList = filtered.slice(0, sidebarDisplayLimit);
+            if (selectedFlightId && filtered.length > sidebarDisplayLimit && !renderList.some(f => f.id === selectedFlightId)) {
+                const selectedFlight = filtered.find(f => f.id === selectedFlightId);
+                if (selectedFlight) renderList.unshift(selectedFlight);
+            }
+
+            const chunks = [];
+            for (let i = 0; i < renderList.length; i++) {
+                const f = renderList[i];
                 const isSelected = f.id === selectedFlightId;
-                const badgeClass = f.status.toLowerCase().replace(' ', '-');
-                const today = new Date();
+                const badgeClass = (f.status || 'scheduled').toLowerCase().replace(/\s+/g, '-');
                 const depDate = new Date(f.departureTime);
                 const arrDate = new Date(f.arrivalTime);
                 
-                const isDepToday = depDate.getDate() === today.getDate() && depDate.getMonth() === today.getMonth() && depDate.getFullYear() === today.getFullYear();
-                const isArrToday = arrDate.getDate() === today.getDate() && arrDate.getMonth() === today.getMonth() && arrDate.getFullYear() === today.getFullYear();
+                const isDepToday = depDate.getDate() === todayDate && depDate.getMonth() === todayMonth && depDate.getFullYear() === todayYear;
+                const isArrToday = arrDate.getDate() === todayDate && arrDate.getMonth() === todayMonth && arrDate.getFullYear() === todayYear;
                 
-                const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-                const depPrefix = isDepToday ? '' : `${days[depDate.getDay()]} `;
-                const arrPrefix = isArrToday ? '' : `${days[arrDate.getDay()]} `;
+                const depPrefix = isDepToday ? '' : `${DAY_NAMES[depDate.getDay()]} `;
+                const arrPrefix = isArrToday ? '' : `${DAY_NAMES[arrDate.getDay()]} `;
                 
-                const depTime = depPrefix + depDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                const arrTime = arrPrefix + arrDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                const depTime = Number.isNaN(depDate.getTime()) ? '--:--' : depPrefix + depDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                const arrTime = Number.isNaN(arrDate.getTime()) ? '--:--' : arrPrefix + arrDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                 
+                const delayMins = f.delayMinutes || 0;
                 let delayText = '';
-                const delayInfo = getDelayDetails(f.delayMinutes);
-                if (f.delayMinutes > 0) {
-                    delayText = `<span class="${delayInfo.className}" style="font-weight: 700; margin-left: 4px;">(+${f.delayMinutes}m)</span>`;
+                const delayInfo = getDelayDetails(delayMins);
+                if (delayMins > 0) {
+                    delayText = `<span class="${delayInfo.className}" style="font-weight: 700; margin-left: 4px;">(+${delayMins}m)</span>`;
                 }
 
+                const isInFlightOrDelayed = f.status === 'En Route' || f.status === 'Climbing' || f.status === 'Descending' || f.status === 'Delayed';
+
                 let etaPill = '';
-                if (['En Route', 'Climbing', 'Descending', 'Delayed'].includes(f.status)) {
-                    const adjustedArrTime = new Date(f.arrivalTime).getTime() + (f.delayMinutes * 60 * 1000);
-                    const remainingMs = Math.max(0, adjustedArrTime - Date.now());
+                if (isInFlightOrDelayed && !Number.isNaN(arrDate.getTime())) {
+                    const adjustedArrTime = arrDate.getTime() + (delayMins * 60 * 1000);
+                    const remainingMs = Math.max(0, adjustedArrTime - nowMs);
                     const remainingMins = Math.round(remainingMs / 60000);
                     if (remainingMins > 0) {
                         etaPill = `<span class="eta-pill">⏳ ${remainingMins}m left</span>`;
@@ -831,11 +971,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 const carrierCode = (f.flightNo || '??').substring(0, 2).toUpperCase();
-                const knownCarriers = ['QF', 'VA', 'JQ', 'ZL'];
-                const badgeStyleClass = knownCarriers.includes(carrierCode) ? carrierCode.toLowerCase() : 'other';
+                const badgeStyleClass = KNOWN_CARRIER_BADGES.has(carrierCode) ? carrierCode.toLowerCase() : 'other';
 
                 let telemetryLine = '';
-                if (['En Route', 'Climbing', 'Descending', 'Delayed'].includes(f.status) && f.currentAlt > 0) {
+                if (isInFlightOrDelayed && f.currentAlt > 0) {
                     const altStr = f.currentAlt.toLocaleString();
                     const speedKmh = Math.round(f.currentSpeed * 1.852);
                     const speedDisplay = useNauticalUnits ? `${f.currentSpeed} kts` : `${f.currentSpeed} kts (${speedKmh} km/h)`;
@@ -853,44 +992,74 @@ document.addEventListener('DOMContentLoaded', () => {
                     `;
                 }
 
-                cardsHtml += `
-                    <div class="flight-card ${isSelected ? 'selected' : ''}" style="--airline-color: ${f.airlineColor}" data-id="${f.id}">
+                const safeId = escapeHtml(f.id);
+                const safeFlightNo = escapeHtml(f.flightNo);
+                const safeAirline = escapeHtml(f.airline);
+                const safeOriginCode = escapeHtml(f.origin ? f.origin.code : 'UNK');
+                const safeOriginCity = escapeHtml(f.origin ? f.origin.city : 'Unknown');
+                const safeDestCode = escapeHtml(f.dest ? f.dest.code : 'UNK');
+                const safeDestCity = escapeHtml(f.dest ? f.dest.city : 'Unknown');
+                const safeStatus = escapeHtml(f.status);
+                const safeColor = escapeHtml(f.airlineColor || '#6b7280');
+
+                chunks.push(`
+                    <div class="flight-card ${isSelected ? 'selected' : ''}" style="--airline-color: ${safeColor}" data-id="${safeId}">
                         <div class="card-top">
-                            <span class="airline-logo-badge ${badgeStyleClass}">${carrierCode}</span>
-                            <span class="flight-no">${f.flightNo}</span>
-                            <span class="airline-name">${f.airline}</span>
+                            <span class="airline-logo-badge ${badgeStyleClass}">${escapeHtml(carrierCode)}</span>
+                            <span class="flight-no">${safeFlightNo}</span>
+                            <span class="airline-name">${safeAirline}</span>
                         </div>
                         <div class="card-middle">
                             <div class="node">
-                                <span class="card-code">${f.origin.code}</span>
-                                <span class="card-city">${f.origin.city}</span>
+                                <span class="card-code">${safeOriginCode}</span>
+                                <span class="card-city">${safeOriginCity}</span>
                             </div>
                             <div class="vector-line"></div>
                             <div class="node align-right">
-                                <span class="card-code">${f.dest.code}</span>
-                                <span class="card-city">${f.dest.city}</span>
+                                <span class="card-code">${safeDestCode}</span>
+                                <span class="card-city">${safeDestCity}</span>
                             </div>
                         </div>
                         <div class="card-bottom">
                             <span class="card-schedule">${depTime} ➔ ${arrTime}${delayText}${etaPill}</span>
-                            <span class="status-tag ${badgeClass}">${f.status}</span>
+                            <span class="status-tag ${badgeClass}">${safeStatus}</span>
                         </div>
                         ${telemetryLine}
-                        ${['En Route', 'Climbing', 'Descending', 'Delayed'].includes(f.status) ? `
-                            <div class="progress-mini" style="width: ${Math.round(f.progress * 100)}%"></div>
+                        ${isInFlightOrDelayed ? `
+                            <div class="progress-mini" style="width: ${Math.min(100, Math.max(0, Math.round((f.progress || 0) * 100)))}%"></div>
                         ` : ''}
                     </div>
-                `;
-            });
+                `);
+            }
+
+            const remaining = filtered.length - renderList.length;
+            if (remaining > 0) {
+                chunks.push(`
+                    <button type="button" class="load-more-flights-btn" data-action="load-more">
+                        Show More Flights (${remaining} remaining)
+                    </button>
+                `);
+            }
+            cardsHtml = chunks.join('');
         }
-        const scrollPos = board ? board.scrollTop : 0;
+
         if (board) {
-            board.innerHTML = cardsHtml;
-            board.scrollTop = scrollPos;
+            if (board._lastRenderedHtml !== cardsHtml) {
+                const scrollPos = board.scrollTop;
+                board.innerHTML = cardsHtml;
+                board.scrollTop = scrollPos;
+                board._lastRenderedHtml = cardsHtml;
+            }
             
             if (!board._hasDelegatedListener) {
                 board._hasDelegatedListener = true;
                 board.addEventListener('click', (e) => {
+                    const loadMoreBtn = e.target.closest('.load-more-flights-btn');
+                    if (loadMoreBtn) {
+                        sidebarDisplayLimit += SIDEBAR_PAGE_SIZE;
+                        updateSidebar(getActiveRouteList());
+                        return;
+                    }
                     const card = e.target.closest('.flight-card');
                     if (card && card.dataset.id) {
                         selectFlight(card.dataset.id);
@@ -900,12 +1069,26 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // 8. General Stat Counters
+    // 8. General Stat Counters (single O(N) pass, aligned with filter definitions)
     function updateSidebarCounters(flights) {
-        const airborne = flights.filter(f => ['En Route', 'Climbing', 'Descending', 'Delayed'].includes(f.status)).length;
-        const delayed = flights.filter(f => f.status === 'Delayed').length;
-        const landed = flights.filter(f => f.status === 'Landed').length;
-        const booked = flights.filter(f => f.id.startsWith('SCHED-') || f.id.startsWith('DYNAMIC-')).length;
+        let airborne = 0;
+        let delayed = 0;
+        let landed = 0;
+        let booked = 0;
+
+        for (let i = 0; i < flights.length; i++) {
+            const st = flights[i].status;
+            if (st === 'En Route' || st === 'Climbing' || st === 'Descending') {
+                airborne++;
+            } else if (st === 'Delayed') {
+                delayed++;
+                booked++;
+            } else if (st === 'Landed') {
+                landed++;
+            } else if (st === 'Scheduled' || st === 'Boarding') {
+                booked++;
+            }
+        }
 
         document.getElementById('count-active').textContent = airborne;
         document.getElementById('count-delayed').textContent = delayed;
@@ -915,7 +1098,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (bookedEl) bookedEl.textContent = booked;
         
         document.getElementById('overlay-airborne-count').textContent = airborne;
-        document.getElementById('overlay-ground-count').textContent = landed;
+        document.getElementById('overlay-ground-count').textContent = landed + booked;
     }
 
     // 9. Telemetry sliding drawer detail
@@ -1007,9 +1190,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 ));
             }
             if (etaCountdownEl) {
-                const adjustedArrTime = new Date(flight.arrivalTime).getTime() + (flight.delayMinutes * 60 * 1000);
+                const adjustedArrTime = new Date(flight.arrivalTime).getTime() + ((flight.delayMinutes || 0) * 60 * 1000);
                 const remainingMs = adjustedArrTime - Date.now();
-                if (remainingMs <= 0) {
+                if (Number.isNaN(remainingMs)) {
+                    etaCountdownEl.textContent = '⏳ ETA: --';
+                    etaCountdownEl.className = 'eta-countdown-badge';
+                } else if (remainingMs <= 0) {
                     etaCountdownEl.textContent = '⏳ Approaching Runway';
                     etaCountdownEl.className = 'eta-countdown-badge text-cyan';
                 } else {
@@ -1094,7 +1280,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const setPhotoView = (url, title) => {
             if (url && photoContainer && photoImg) {
-                photoImg.src = url;
+                photoImg.onerror = () => {
+                    photoContainer.style.display = 'none';
+                };
+                if (photoImg.src !== url) {
+                    photoImg.src = url;
+                }
                 if (photoTitle) photoTitle.textContent = title || 'Live Airframe';
                 photoContainer.style.display = 'block';
             } else if (photoContainer) {
@@ -1122,7 +1313,7 @@ document.addEventListener('DOMContentLoaded', () => {
             setPhotoView(cachedEnriched.photo, cachedEnriched.photoTitle);
 
             if (regEl) regEl.textContent = (cachedEnriched.registration && cachedEnriched.registration !== 'N/A') ? cachedEnriched.registration : (flight.registration || 'N/A');
-            if (modelEl) modelEl.textContent = cachedEnriched.modelName ? (cachedEnriched.manufacturer ? `${cachedEnriched.manufacturer} ${cachedEnriched.modelName}` : cachedEnriched.modelName) : flight.aircraftType;
+            if (modelEl) modelEl.textContent = formatAircraftModelName(cachedEnriched.manufacturer, cachedEnriched.modelName || flight.aircraftType);
             if (hexEl) hexEl.textContent = cachedEnriched.hex ? `HEX: ${cachedEnriched.hex}` : (flight.hex ? `HEX: ${flight.hex}` : 'HEX: --');
             if (ownerEl) ownerEl.textContent = cachedEnriched.registeredOwners || flight.airline || 'Commercial Air Transport';
 
@@ -1142,7 +1333,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const instantSpecs = (typeof window.getAircraftSpecs === 'function') ? window.getAircraftSpecs(flight.aircraftType, '') : null;
 
             if (regEl) regEl.textContent = flight.registration || 'N/A';
-            if (modelEl) modelEl.textContent = instantSpecs ? `${instantSpecs.manufacturer} ${instantSpecs.name}` : flight.aircraftType;
+            if (modelEl) modelEl.textContent = instantSpecs ? formatAircraftModelName(instantSpecs.manufacturer, instantSpecs.name) : flight.aircraftType;
             if (hexEl) hexEl.textContent = flight.hex ? `HEX: ${flight.hex}` : 'HEX: --';
             if (ownerEl) ownerEl.textContent = flight.airline || 'Commercial Air Transport';
 
@@ -1164,8 +1355,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 const flightType = flight.aircraftType || '';
                 const flightReg = flight.registration || '';
 
-                fetch(`/api/aircraft-details?hex=${encodeURIComponent(flightHex)}&callsign=${encodeURIComponent(flightCallsign)}&type=${encodeURIComponent(flightType)}&reg=${encodeURIComponent(flightReg)}`)
-                    .then(res => res.json())
+                fetchWithTimeout(`/api/aircraft-details?hex=${encodeURIComponent(flightHex)}&callsign=${encodeURIComponent(flightCallsign)}&type=${encodeURIComponent(flightType)}&reg=${encodeURIComponent(flightReg)}`, {}, 8000)
+                    .then(res => {
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        return res.json();
+                    })
                     .then(resData => {
                         pendingEnrichmentRequests.delete(cacheKey);
                         if (resData && resData.success && resData.data) {
@@ -1183,7 +1377,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                                 if (d.hex && hexEl) hexEl.textContent = `HEX: ${d.hex}`;
                                 if (d.registration && d.registration !== 'N/A' && regEl) regEl.textContent = d.registration;
-                                if (d.modelName && modelEl) modelEl.textContent = d.manufacturer ? `${d.manufacturer} ${d.modelName}` : d.modelName;
+                                if (d.modelName && modelEl) modelEl.textContent = formatAircraftModelName(d.manufacturer, d.modelName);
                                 if (d.registeredOwners && ownerEl) ownerEl.textContent = d.registeredOwners;
 
                                 if (d.specs) {
@@ -1471,11 +1665,30 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 10. Selection Orchestrator
+    function setAirportMarkerSelected(code, isSel) {
+        if (!code || !airportMarkers[code] || !window.AIRPORTS[code]) return;
+        const m = airportMarkers[code];
+        const ap = window.AIRPORTS[code];
+        m.setIcon(L.divIcon({
+            className: `airport-marker ${isSel ? 'selected' : ''}`,
+            html: `
+                <div class="airport-marker-dot"></div>
+                <div class="airport-label">${escapeHtml(ap.code)}</div>
+            `,
+            iconSize: [24, 24],
+            iconAnchor: [12, 12]
+        }));
+    }
+
     function selectFlight(id) {
         const list = getActiveRouteList();
         if (selectedFlightId === id) {
             selectedFlightId = null;
+            isFollowingAircraft = false;
         } else {
+            if (selectedFlightId !== id) {
+                isFollowingAircraft = false;
+            }
             selectedFlightId = id;
             const f = list.find(flight => flight.id === id);
             if (f) {
@@ -1505,7 +1718,7 @@ document.addEventListener('DOMContentLoaded', () => {
         document.body.classList.toggle('drawer-active', !!selectedFlightId);
         updateDashboard(list);
 
-        if (window.innerWidth <= 900 && id) {
+        if (window.innerWidth <= 900 && selectedFlightId) {
             const sidebar = document.querySelector('.dashboard-sidebar');
             const toggleBtn = document.getElementById('btn-sidebar-toggle');
             if (sidebar && toggleBtn) {
@@ -1517,16 +1730,19 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function selectAirport(code) {
+        const oldCode = prevSelectedAirportCode;
         if (selectedAirportCode === code) {
             selectedAirportCode = null;
         } else {
             selectedAirportCode = code;
             selectedFlightId = null;
+            isFollowingAircraft = false;
             const ap = window.AIRPORTS[code];
             if (ap) {
                 map.panTo([ap.lat, ap.lon]);
             }
         }
+        sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
 
         if (!selectedAirportCode) {
             selectedAirportFidsTab = 'departures';
@@ -1538,28 +1754,21 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
-        Object.keys(airportMarkers).forEach(c => {
-            const m = airportMarkers[c];
-            const ap = window.AIRPORTS[c];
-            const isSel = c === selectedAirportCode;
-            
-            m.setIcon(L.divIcon({
-                className: `airport-marker ${isSel ? 'selected' : ''}`,
-                html: `
-                    <div class="airport-marker-dot"></div>
-                    <div class="airport-label">${ap.code}</div>
-                `,
-                iconSize: [24, 24],
-                iconAnchor: [12, 12]
-            }));
-        });
+        // Only update the 1-2 affected airport markers instead of rebuilding all 600+ icons
+        if (oldCode && oldCode !== selectedAirportCode) {
+            setAirportMarkerSelected(oldCode, false);
+        }
+        if (selectedAirportCode && selectedAirportCode !== oldCode) {
+            setAirportMarkerSelected(selectedAirportCode, true);
+        }
+        prevSelectedAirportCode = selectedAirportCode;
 
         const list = getActiveRouteList();
         updateAirportMarkersVisibility();
         updateDashboard(list);
         drawAirportDestinationConnections();
 
-        if (window.innerWidth <= 900 && code) {
+        if (window.innerWidth <= 900 && selectedAirportCode) {
             const sidebar = document.querySelector('.dashboard-sidebar');
             const toggleBtn = document.getElementById('btn-sidebar-toggle');
             if (sidebar && toggleBtn) {
@@ -1605,10 +1814,11 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 11. Unified UI Binder
+    // 11. Unified UI Binder (computes filtered flight list once per cycle)
     function updateDashboard(flights) {
-        updateSidebar(flights);
-        updateMapLayers(flights);
+        const filtered = getFilteredFlights(flights);
+        updateMapLayers(flights, filtered);
+        updateSidebar(flights, filtered);
         updateSidebarCounters(flights);
         updateTelemetryDrawer(flights);
     }
@@ -1632,8 +1842,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (searchInput) {
                 searchInput.value = '';
                 searchFilter = '';
+                sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
                 
                 selectedFlightId = null;
+                isFollowingAircraft = false;
+                if (prevSelectedAirportCode) {
+                    setAirportMarkerSelected(prevSelectedAirportCode, false);
+                    prevSelectedAirportCode = null;
+                }
                 selectedAirportCode = null;
                 
                 if (selectAirline) {
@@ -1654,6 +1870,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 
                 savePreferences();
+                updateAirportMarkersVisibility();
+                drawAirportDestinationConnections();
                 updateDashboard(getActiveRouteList());
                 renderSearchSuggestions();
                 toggleClearSearchButton();
@@ -1662,18 +1880,58 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    let searchDebounceTimer = null;
     searchInput.addEventListener('input', (e) => {
         searchFilter = e.target.value;
-        savePreferences();
-        updateDashboard(getActiveRouteList());
-        renderSearchSuggestions();
+        sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
         toggleClearSearchButton();
+        if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = setTimeout(() => {
+            savePreferences();
+            updateDashboard(getActiveRouteList());
+            renderSearchSuggestions();
+        }, 120);
     });
 
     document.addEventListener('click', (e) => {
         if (!e.target.closest('.search-box')) {
             suggestionsDiv.style.display = 'none';
         }
+    });
+
+    // Single delegated click handler for search suggestions
+    suggestionsDiv.addEventListener('click', (e) => {
+        const item = e.target.closest('.suggestion-item');
+        if (!item) return;
+
+        const type = item.dataset.type;
+        const id = item.dataset.id;
+        const flights = getActiveRouteList();
+        
+        if (type === 'flight') {
+            const f = flights.find(fl => fl.id === id);
+            if (f) {
+                searchInput.value = f.flightNo;
+                searchFilter = f.flightNo;
+            }
+            selectFlight(id);
+        } else if (type === 'airport') {
+            searchInput.value = '';
+            searchFilter = '';
+            selectAirport(id);
+        } else if (type === 'airline') {
+            selectAirline.value = id;
+            airlineFilter = id;
+            searchInput.value = '';
+            searchFilter = '';
+            sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
+            updateDashboard(getActiveRouteList());
+        }
+
+        savePreferences();
+        suggestionsDiv.style.display = 'none';
+        suggestionsDiv.innerHTML = '';
+        toggleClearSearchButton();
     });
 
     function renderSearchSuggestions() {
@@ -1747,67 +2005,40 @@ document.addEventListener('DOMContentLoaded', () => {
 
         suggestionsDiv.style.display = 'flex';
         suggestionsDiv.innerHTML = suggestions.map(s => `
-            <div class="suggestion-item" data-type="${s.type}" data-id="${s.id}" data-label="${s.label}">
+            <div class="suggestion-item" data-type="${escapeHtml(s.type)}" data-id="${escapeHtml(s.id)}" data-label="${escapeHtml(s.label)}">
                 <div style="display: flex; flex-direction: column;">
-                    <span style="font-weight: 600;">${s.label}</span>
-                    <span style="font-size: 0.72rem; color: var(--text-muted);">${s.sub}</span>
+                    <span style="font-weight: 600;">${escapeHtml(s.label)}</span>
+                    <span style="font-size: 0.72rem; color: var(--text-muted);">${escapeHtml(s.sub)}</span>
                 </div>
-                <span class="type-badge ${s.type}">${s.type}</span>
+                <span class="type-badge ${escapeHtml(s.type)}">${escapeHtml(s.type)}</span>
             </div>
         `).join('');
-
-        suggestionsDiv.querySelectorAll('.suggestion-item').forEach(item => {
-            item.addEventListener('click', () => {
-                const type = item.dataset.type;
-                const id = item.dataset.id;
-                
-                if (type === 'flight') {
-                    const f = flights.find(fl => fl.id === id);
-                    if (f) {
-                        searchInput.value = f.flightNo;
-                        searchFilter = f.flightNo;
-                    }
-                    selectFlight(id);
-                } else if (type === 'airport') {
-                    searchInput.value = '';
-                    searchFilter = '';
-                    selectAirport(id);
-                } else if (type === 'airline') {
-                    selectAirline.value = id;
-                    airlineFilter = id;
-                    searchInput.value = item.dataset.label;
-                    searchFilter = '';
-                    updateSidebar(getActiveRouteList());
-                }
-
-                savePreferences();
-                suggestionsDiv.style.display = 'none';
-                suggestionsDiv.innerHTML = '';
-                toggleClearSearchButton();
-            });
-        });
     }
 
     selectAirline.addEventListener('change', (e) => {
          airlineFilter = e.target.value;
+         sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
          savePreferences();
          updateDashboard(getActiveRouteList());
      });
  
      selectType.addEventListener('change', (e) => {
          typeFilter = e.target.value;
+         sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
          savePreferences();
          updateDashboard(getActiveRouteList());
      });
  
      selectState.addEventListener('change', (e) => {
          stateFilter = e.target.value;
+         sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
          savePreferences();
          updateDashboard(getActiveRouteList());
      });
 
     selectStatus.addEventListener('change', (e) => {
         statusFilter = e.target.value;
+        sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
         savePreferences();
         updateDashboard(getActiveRouteList());
     });
@@ -1831,23 +2062,26 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function savePreferences() {
-        localStorage.setItem('pref_searchFilter', searchFilter);
-        localStorage.setItem('pref_airlineFilter', airlineFilter);
-        localStorage.setItem('pref_statusFilter', statusFilter);
-        localStorage.setItem('pref_stateFilter', stateFilter);
-        localStorage.setItem('pref_typeFilter', typeFilter);
-        localStorage.setItem('pref_hideInternational', hideInternational);
-        localStorage.setItem('pref_mobileOptimized', mobileOptimized);
-        localStorage.setItem('pref_weatherRadarActive', weatherRadarLayer !== null);
-        localStorage.setItem('pref_altitudeColorMode', altitudeColorMode);
-        localStorage.setItem('pref_useNauticalUnits', useNauticalUnits);
+        safeStorage.setItem('pref_searchFilter', searchFilter);
+        safeStorage.setItem('pref_airlineFilter', airlineFilter);
+        safeStorage.setItem('pref_statusFilter', statusFilter);
+        safeStorage.setItem('pref_stateFilter', stateFilter);
+        safeStorage.setItem('pref_typeFilter', typeFilter);
+        safeStorage.setItem('pref_hideInternational', String(hideInternational));
+        safeStorage.setItem('pref_mobileOptimized', String(mobileOptimized));
+        safeStorage.setItem('pref_weatherRadarActive', String(weatherRadarActive));
+        safeStorage.setItem('pref_altitudeColorMode', String(altitudeColorMode));
+        safeStorage.setItem('pref_useNauticalUnits', String(useNauticalUnits));
     }
 
     function setWeatherRadarState(active) {
         const toggleBtn = document.getElementById('btn-toggle-weather');
         if (!toggleBtn) return;
+
+        weatherRadarActive = Boolean(active);
+        const reqId = ++weatherRadarRequestId;
         
-        if (!active) {
+        if (!weatherRadarActive) {
             if (weatherRadarLayer) {
                 map.removeLayer(weatherRadarLayer);
                 weatherRadarLayer = null;
@@ -1856,14 +2090,15 @@ document.addEventListener('DOMContentLoaded', () => {
             savePreferences();
         } else {
             toggleBtn.classList.add('active');
-            fetch('https://api.rainviewer.com/public/weather-maps.json')
+            savePreferences();
+            fetchWithTimeout('https://api.rainviewer.com/public/weather-maps.json', {}, 8000)
                 .then(res => {
                     if (!res.ok) throw new Error('RainViewer API error');
                     return res.json();
                 })
                 .then(data => {
-                    if (!toggleBtn.classList.contains('active')) {
-                        // User disabled it while fetching
+                    if (reqId !== weatherRadarRequestId || !weatherRadarActive) {
+                        // User disabled or re-toggled while fetching
                         return;
                     }
                     let latestFrame = null;
@@ -1875,6 +2110,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     
                     if (!latestFrame) {
                         console.error('No radar frame path found in RainViewer API response');
+                        weatherRadarActive = false;
                         toggleBtn.classList.remove('active');
                         savePreferences();
                         return;
@@ -1892,11 +2128,11 @@ document.addEventListener('DOMContentLoaded', () => {
                         zIndex: 100,
                         maxNativeZoom: 7
                     }).addTo(map);
-                    
-                    savePreferences();
                 })
                 .catch(err => {
+                    if (reqId !== weatherRadarRequestId) return;
                     console.error('Failed to load weather radar:', err);
+                    weatherRadarActive = false;
                     toggleBtn.classList.remove('active');
                     savePreferences();
                     
@@ -1913,6 +2149,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function toggleBadgeFilter(target) {
         statusFilter = statusFilter === target ? 'all' : target;
+        sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
         selectStatus.value = statusFilter;
         savePreferences();
         updateDashboard(getActiveRouteList());
@@ -1928,7 +2165,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const btnShareTelemetry = document.getElementById('btn-share-telemetry');
+    let shareResetTimer = null;
     if (btnShareTelemetry) {
+        const SHARE_DEFAULT_HTML = '📋 Share';
         btnShareTelemetry.addEventListener('click', () => {
             if (!selectedFlightId) return;
             const flights = getActiveRouteList();
@@ -1947,23 +2186,42 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             
             const text = `✈️ ${flight.flightNo} (${flight.origin.code} ➔ ${flight.dest.code}) | ${flight.airline}\nStatus: ${flight.status}${altSection}${speedSection}\nTracked live on AeroTrack Pro.`;
-            
-            navigator.clipboard.writeText(text).then(() => {
-                const originalText = btnShareTelemetry.innerHTML;
+
+            const showCopiedFeedback = () => {
+                if (shareResetTimer) clearTimeout(shareResetTimer);
                 btnShareTelemetry.innerHTML = '✔ Copied!';
                 btnShareTelemetry.style.color = 'var(--emerald)';
                 btnShareTelemetry.style.borderColor = 'rgba(16, 185, 129, 0.4)';
                 btnShareTelemetry.style.background = 'rgba(16, 185, 129, 0.1)';
                 
-                setTimeout(() => {
-                    btnShareTelemetry.innerHTML = originalText;
+                shareResetTimer = setTimeout(() => {
+                    btnShareTelemetry.innerHTML = SHARE_DEFAULT_HTML;
                     btnShareTelemetry.style.color = '';
                     btnShareTelemetry.style.borderColor = '';
                     btnShareTelemetry.style.background = '';
+                    shareResetTimer = null;
                 }, 2000);
-            }).catch(err => {
-                console.error('Failed to copy text: ', err);
-            });
+            };
+
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                navigator.clipboard.writeText(text).then(showCopiedFeedback).catch(err => {
+                    console.error('Failed to copy text: ', err);
+                });
+            } else {
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                    showCopiedFeedback();
+                } catch (err) {
+                    console.error('Fallback copy failed: ', err);
+                }
+            }
         });
     }
 
@@ -2058,11 +2316,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Live 1-second interval ticker for ETA countdown clock
     setInterval(() => {
-        if (!selectedFlightId) return;
+        if (document.hidden || !selectedFlightId) return;
         const etaCountdownEl = document.getElementById('telemetry-eta-countdown');
         if (!etaCountdownEl) return;
-        const flights = getActiveRouteList();
-        const flight = flights.find(f => f.id === selectedFlightId);
+        const flight = liveFlights.find(f => f.id === selectedFlightId) || userFlights.find(f => f.id === selectedFlightId) || getActiveRouteList().find(f => f.id === selectedFlightId);
         if (!flight) return;
 
         if (flight.status === 'Landed') {
@@ -2071,9 +2328,12 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        const adjustedArrTime = new Date(flight.arrivalTime).getTime() + (flight.delayMinutes * 60 * 1000);
+        const adjustedArrTime = new Date(flight.arrivalTime).getTime() + ((flight.delayMinutes || 0) * 60 * 1000);
         const remainingMs = adjustedArrTime - Date.now();
-        if (remainingMs <= 0) {
+        if (Number.isNaN(remainingMs)) {
+            etaCountdownEl.textContent = '⏳ ETA: --';
+            etaCountdownEl.className = 'eta-countdown-badge';
+        } else if (remainingMs <= 0) {
             etaCountdownEl.textContent = '⏳ Approaching Runway';
             etaCountdownEl.className = 'eta-countdown-badge text-cyan';
         } else {
@@ -2083,8 +2343,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 1000);
 
     document.getElementById('btn-clear-airport-filter').addEventListener('click', () => {
-        selectedAirportCode = null;
-        selectAirport(null);
+        selectAirport(selectedAirportCode);
     });
 
     const btnFidsDeps = document.getElementById('btn-fids-departures');
@@ -2094,6 +2353,7 @@ document.addEventListener('DOMContentLoaded', () => {
         btnFidsDeps.addEventListener('click', () => {
             if (selectedAirportFidsTab === 'departures') return;
             selectedAirportFidsTab = 'departures';
+            sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
             btnFidsDeps.classList.add('active');
             btnFidsArrs.classList.remove('active');
             updateDashboard(getActiveRouteList());
@@ -2103,6 +2363,7 @@ document.addEventListener('DOMContentLoaded', () => {
         btnFidsArrs.addEventListener('click', () => {
             if (selectedAirportFidsTab === 'arrivals') return;
             selectedAirportFidsTab = 'arrivals';
+            sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
             btnFidsArrs.classList.add('active');
             btnFidsDeps.classList.remove('active');
             updateDashboard(getActiveRouteList());
@@ -2112,6 +2373,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('btn-toggle-intl').addEventListener('click', () => {
         hideInternational = !hideInternational;
+        sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
         savePreferences();
         const toggleBtn = document.getElementById('btn-toggle-intl');
         if (hideInternational) {
@@ -2131,22 +2393,17 @@ document.addEventListener('DOMContentLoaded', () => {
         if (mobileOptimized) {
             toggleBtn.classList.add('active');
             document.body.classList.add('mobile-optimized');
-            // Performance: remove heavy SVG airport markers from mobile map view
-            Object.keys(airportMarkers).forEach(c => {
-                map.removeLayer(airportMarkers[c]);
-            });
         } else {
             toggleBtn.classList.remove('active');
             document.body.classList.remove('mobile-optimized');
-            // Restore airport markers (respecting zoom visibility constraints)
-            updateAirportMarkersVisibility();
         }
+        updateAirportMarkersVisibility();
         updateDashboard(getActiveRouteList());
         drawAirportDestinationConnections();
     });
 
     document.getElementById('btn-toggle-weather').addEventListener('click', () => {
-        setWeatherRadarState(!weatherRadarLayer);
+        setWeatherRadarState(!weatherRadarActive);
     });
 
     // 13. System Warnings & Theme Toggles
@@ -2160,26 +2417,21 @@ document.addEventListener('DOMContentLoaded', () => {
     themeBtn.addEventListener('click', () => {
         const isLight = document.body.classList.toggle('light-mode');
         themeBtn.textContent = isLight ? '☀️' : '🌙';
-        localStorage.setItem('theme', isLight ? 'light' : 'dark');
-        
-        // Update theme-color meta tag dynamically to color iOS system bars
-        const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-        if (metaThemeColor) {
-            metaThemeColor.setAttribute('content', isLight ? '#f1f5f9' : '#030508');
-        }
+        safeStorage.setItem('theme', isLight ? 'light' : 'dark');
+        syncThemeColorMeta(isLight);
     });
 
     // 14. Live Radar Network requests
     function tickUserFlights() {
         const now = Date.now();
         userFlights.forEach(f => {
-            const adjustedDepTime = f.departureTime.getTime() + (f.delayMinutes * 60 * 1000);
-            const adjustedArrTime = f.arrivalTime.getTime() + (f.delayMinutes * 60 * 1000);
+            const adjustedDepTime = f.departureTime.getTime() + ((f.delayMinutes || 0) * 60 * 1000);
+            const adjustedArrTime = f.arrivalTime.getTime() + ((f.delayMinutes || 0) * 60 * 1000);
             const totalDuration = adjustedArrTime - adjustedDepTime;
 
             let flightTimeElapsed = now - adjustedDepTime;
 
-            if (now >= adjustedDepTime && now < adjustedArrTime) {
+            if (now >= adjustedDepTime && now < adjustedArrTime && totalDuration > 0) {
                 f.progress = flightTimeElapsed / totalDuration;
                 f.status = "En Route";
 
@@ -2189,8 +2441,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     f.progress
                 );
 
-                const bearing = simulator.getBearing(f.currentLat, f.currentLon, pos.lat, pos.lon);
-                if (bearing !== 0) f.currentHeading = bearing;
+                if (pos.lat !== f.currentLat || pos.lon !== f.currentLon) {
+                    f.currentHeading = simulator.getBearing(f.currentLat, f.currentLon, pos.lat, pos.lon);
+                }
 
                 f.currentLat = pos.lat;
                 f.currentLon = pos.lon;
@@ -2207,6 +2460,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 f.currentLon = f.dest.lon;
                 f.currentAlt = 0;
                 f.currentSpeed = 0;
+                f.verticalRate = 0;
                 f.status = "Landed";
             }
         });
@@ -2268,8 +2522,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
-            const originObj = window.AIRPORTS[t.origin] ? window.AIRPORTS[t.origin] : { lat: -33.946, lon: 151.177, name: `${t.origin} Airport`, city: t.origin, state: 'NSW' };
-            const destObj = window.AIRPORTS[t.dest] ? window.AIRPORTS[t.dest] : { lat: -37.673, lon: 144.843, name: `${t.dest} Airport`, city: t.dest, state: 'VIC' };
+            const originObj = window.AIRPORTS[t.origin] ? window.AIRPORTS[t.origin] : { code: t.origin, lat: -33.946, lon: 151.177, name: `${t.origin} Airport`, city: t.origin, state: 'New South Wales' };
+            const destObj = window.AIRPORTS[t.dest] ? window.AIRPORTS[t.dest] : { code: t.dest, lat: -37.673, lon: 144.843, name: `${t.dest} Airport`, city: t.dest, state: 'Victoria' };
 
             const lat = originObj.lat;
             const lon = originObj.lon;
@@ -2351,22 +2605,24 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const lat = fArr[1];
             const lon = fArr[2];
-            if (lat === null || lon === null) return;
+            if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
 
-            const airlineCode = fArr[18] || '';
+            const rawAirlineCode = (fArr[18] || '').trim().toUpperCase();
             let airlineName = "Charter / Cargo / General Aviation";
             let airlineColor = "#6b7280";
             let isLight = true;
 
             let matchedKey = null;
-            if (window.AIRLINES[airlineCode]) {
-                matchedKey = airlineCode;
+            if (rawAirlineCode && window.AIRLINES[rawAirlineCode]) {
+                matchedKey = rawAirlineCode;
             } else {
-                const keys = Object.keys(window.AIRLINES);
-                for (const k of keys) {
-                    if (flightNo.startsWith(window.AIRLINES[k].code) || callsign.startsWith(k)) {
-                        matchedKey = k;
-                        break;
+                const callsignPrefix = callsign.slice(0, 3).toUpperCase();
+                if (window.AIRLINES[callsignPrefix]) {
+                    matchedKey = callsignPrefix;
+                } else {
+                    const iataPrefix = flightNo.slice(0, 2).toUpperCase();
+                    if (IATA_TO_AIRLINE_KEY.has(iataPrefix)) {
+                        matchedKey = IATA_TO_AIRLINE_KEY.get(iataPrefix);
                     }
                 }
             }
@@ -2376,6 +2632,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 airlineColor = al.color;
                 isLight = al.textLight;
             }
+            const airlineCode = matchedKey || rawAirlineCode;
 
             const originCode = fArr[11] || '';
             const destCode = fArr[12] || '';
@@ -2408,8 +2665,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 distanceKm = simulator.getGreatCircleDistance(origin.lat, origin.lon, dest.lat, dest.lon);
                 const distFromOrigin = simulator.getGreatCircleDistance(origin.lat, origin.lon, lat, lon);
                 progress = distanceKm > 0 ? distFromOrigin / distanceKm : 0.5;
-                if (progress > 1) progress = 0.99;
-                if (progress < 0) progress = 0.01;
+                progress = Math.min(0.99, Math.max(0.01, progress));
 
                 const speedKmh = (fArr[5] || 400) * 1.852;
                 const remainingDist = simulator.getGreatCircleDistance(lat, lon, dest.lat, dest.lon);
@@ -2435,17 +2691,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 if (isAtOrigin) {
                     progress = 0;
-                    const rand = Math.random();
-                    if (rand < 0.15) {
+                    const hourEpoch = Math.floor(now / (60 * 60 * 1000));
+                    const uRand = deterministicUnitRand(`${flightNo}-${key}-${hourEpoch}`);
+                    if (uRand < 0.15) {
                         status = "Delayed";
-                        delayMinutes = Math.floor(Math.random() * 40) + 10;
-                    } else if (rand < 0.40) {
+                        delayMinutes = Math.floor((uRand / 0.15) * 40) + 10;
+                    } else if (uRand < 0.40) {
                         status = "Boarding";
                     } else {
                         status = "Scheduled";
                     }
                     
-                    departureTime = new Date(now + (delayMinutes > 0 ? delayMinutes * 60 * 1000 : 10 * 60 * 1000));
+                    departureTime = new Date(now + 10 * 60 * 1000);
                     arrivalTime = new Date(departureTime.getTime() + (distanceKm > 0 ? (distanceKm / 750) * 3600 * 1000 : 60 * 60 * 1000));
                 } else {
                     status = "Landed";
@@ -2457,10 +2714,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 status = "Climbing";
             }
 
+            const hex = (fArr[0] || '').trim().toUpperCase();
+            const durationMs = Math.max(0, Math.round(arrivalTime.getTime() - departureTime.getTime()));
+
             flights.push({
                 id: `LIVE-${flightNo}-${key}`,
                 flightNo: flightNo,
                 callsign: callsign,
+                hex: hex,
                 airline: airlineName,
                 airlineCode: airlineCode,
                 airlineColor: airlineColor,
@@ -2472,7 +2733,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 origin: origin,
                 dest: dest,
                 distanceKm: Math.round(distanceKm),
-                durationMs: Math.round(progress * 60 * 60 * 1000 + (1 - progress) * 60 * 60 * 1000),
+                durationMs: durationMs,
                 departureTime: departureTime,
                 arrivalTime: arrivalTime,
                 status: status,
@@ -2523,7 +2784,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         indicator.innerHTML = `
             <span class="live-dot ${isFetchingClass}" style="background: ${dotColor}"></span>
-            <span style="color: ${textColor}; font-weight: 700;">${text}</span>
+            <span style="color: ${textColor}; font-weight: 700;">${escapeHtml(text)}</span>
         `;
         indicator.style.borderColor = badgeBorder;
         indicator.style.background = badgeBg;
@@ -2565,7 +2826,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         fetchWithTimeout('/api/live-flights', {}, 20000)
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
             .then(data => {
                 if (data.success && !data.fallback) {
                     processFetchedData(data.flights);
@@ -2575,14 +2839,20 @@ document.addEventListener('DOMContentLoaded', () => {
             })
             .catch(() => {
                 fetchWithTimeout(`https://corsproxy.io/?url=${encodeURIComponent(fr24Url)}`, {}, 8000)
-                    .then(res => res.json())
+                    .then(res => {
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        return res.json();
+                    })
                     .then(data => {
                         const parsed = parseFR24RawFeed(data);
                         processFetchedData(parsed);
                     })
                     .catch(() => {
                         fetchWithTimeout(`https://api.allorigins.win/raw?url=${encodeURIComponent(fr24Url)}`, {}, 8000)
-                            .then(res => res.json())
+                            .then(res => {
+                                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                                return res.json();
+                            })
                             .then(data => {
                                 const parsed = parseFR24RawFeed(data);
                                 processFetchedData(parsed);
@@ -2643,16 +2913,24 @@ document.addEventListener('DOMContentLoaded', () => {
         updateDashboard(getActiveRouteList());
     }
 
-    // 15. Setup Event Intervals
+    // 15. Setup Event Intervals (pause polling while tab is hidden, avoid needless 1s full DOM rebuilds)
     setInterval(() => {
+        if (document.hidden) return;
         const now = Date.now();
         if (now - lastLiveFetch >= 10000) {
             fetchLiveFlights();
-        } else {
+        } else if (userFlights.length > 0) {
             tickUserFlights();
             updateDashboard(getActiveRouteList());
         }
     }, 1000);
+
+    // Immediately sync radar when user returns to a backgrounded tab
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && Date.now() - lastLiveFetch >= 10000) {
+            fetchLiveFlights();
+        }
+    });
 
     // 16. Mobile Sidebar Toggle listeners
     const sidebar = document.querySelector('.dashboard-sidebar');
@@ -2680,10 +2958,8 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Window resize observer to prevent map layout gaps
-    window.addEventListener('resize', () => {
-        map.invalidateSize();
-    });
+    // Window resize observer to prevent map layout gaps (debounced via rAF)
+    window.addEventListener('resize', scheduleMapResize);
 
     // 17. Load and Apply Persisted Preferences
     if (searchInput) {
