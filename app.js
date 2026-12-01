@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '8.2';
+    const APP_VERSION = '8.3';
 
     function compareVersions(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
@@ -1121,6 +1121,45 @@ document.addEventListener('DOMContentLoaded', () => {
     const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     const KNOWN_CARRIER_BADGES = new Set(['QF', 'VA', 'JQ', 'ZL']);
 
+    // Cache for verified real route lookups when a searched flight is not currently live
+    const offlineRouteCache = new Map();
+    const pendingRouteLookups = new Set();
+
+    function normalizeSearchedFlightNumber(rawInput) {
+        if (!rawInput) return null;
+        let query = rawInput.replace(/\s+/g, '').toUpperCase();
+        const icaoMatch = query.match(/^([A-Z]{3})(\d{1,4}[A-Z]?)$/);
+        if (icaoMatch && window.AIRLINES && window.AIRLINES[icaoMatch[1]]) {
+            query = window.AIRLINES[icaoMatch[1]].code + icaoMatch[2];
+        }
+        return /^[A-Z]{2,3}\d{1,4}[A-Z]?$/.test(query) ? query : null;
+    }
+
+    function fetchOfflineFlightRoute(flightCode) {
+        if (!flightCode || offlineRouteCache.has(flightCode) || pendingRouteLookups.has(flightCode)) return;
+        pendingRouteLookups.add(flightCode);
+        fetchWithTimeout(`/api/flight-route?flight=${encodeURIComponent(flightCode)}`, {}, 6000)
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
+            .then(data => {
+                pendingRouteLookups.delete(flightCode);
+                offlineRouteCache.set(flightCode, (data && data.route) ? data.route : null);
+                if (offlineRouteCache.size > 200) {
+                    const oldest = offlineRouteCache.keys().next().value;
+                    offlineRouteCache.delete(oldest);
+                }
+                if (normalizeSearchedFlightNumber(searchFilter) === flightCode) {
+                    updateSidebar(getActiveRouteList());
+                }
+            })
+            .catch(() => {
+                pendingRouteLookups.delete(flightCode);
+                offlineRouteCache.set(flightCode, null);
+            });
+    }
+
     // 7. Sidebar dashboard updates
     function updateSidebar(flights, prefiltered = null) {
         const board = document.getElementById('flights-board');
@@ -1149,13 +1188,43 @@ document.addEventListener('DOMContentLoaded', () => {
 
         let cardsHtml = '';
         if (filtered.length === 0) {
+            const searchedFlightNo = normalizeSearchedFlightNumber(searchFilter);
             if (watchlistOnly && pinnedFlights.size === 0) {
                 cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 40px 16px; font-size: 0.85rem;">No pinned flights yet.<br><span style="font-size: 0.76rem; opacity: 0.85;">Tap ☆ on any flight card or in the Telemetry Drawer to add it to My Flights.</span></div>`;
             } else if (watchlistOnly && pinnedFlights.size > 0) {
                 const waitingList = Array.from(pinnedFlights).map(escapeHtml).join(', ');
                 cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 36px 16px; font-size: 0.84rem;">None of your pinned flights are currently active in Australian airspace.<div class="watchlist-waiting-note" style="margin-top: 12px;">Watching: ${waitingList}</div></div>`;
+            } else if (searchedFlightNo) {
+                fetchOfflineFlightRoute(searchedFlightNo);
+                const knownRoute = offlineRouteCache.get(searchedFlightNo);
+                const isPinned = pinnedFlights.has(searchedFlightNo);
+                const safeCode = escapeHtml(searchedFlightNo);
+                let routeHtml = '';
+                if (knownRoute && knownRoute.origin && knownRoute.dest) {
+                    routeHtml = `
+                        <div class="offline-flight-route">
+                            <span>Verified Route:</span>
+                            <strong>${escapeHtml(knownRoute.origin.code)} (${escapeHtml(knownRoute.origin.city)}) ➔ ${escapeHtml(knownRoute.dest.code)} (${escapeHtml(knownRoute.dest.city)})</strong>
+                        </div>
+                    `;
+                }
+                cardsHtml = `
+                    <div class="offline-flight-card">
+                        <div class="offline-flight-header">
+                            <span class="offline-flight-code">✈ ${safeCode}</span>
+                            <span class="status-tag scheduled">Not Live</span>
+                        </div>
+                        <p class="offline-flight-desc">
+                            <strong>${safeCode}</strong> is not currently airborne or broadcasting ADS-B on live Australian radar.
+                        </p>
+                        ${routeHtml}
+                        <button type="button" class="offline-pin-btn ${isPinned ? 'pinned' : ''}" data-pin-flight="${safeCode}">
+                            ${isPinned ? `★ Pinned ${safeCode} to My Flights` : `☆ Pin ${safeCode} to My Flights (Alert when airborne)`}
+                        </button>
+                    </div>
+                `;
             } else {
-                cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 40px 10px; font-size: 0.85rem;">No flights match the current query.</div>`;
+                cardsHtml = `<div style="text-align: center; color: var(--text-muted); padding: 40px 10px; font-size: 0.85rem;">No live flights match the current query.</div>`;
             }
         } else {
             const nowMs = Date.now();
@@ -1303,7 +1372,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!board._hasDelegatedListener) {
                 board._hasDelegatedListener = true;
                 board.addEventListener('click', (e) => {
-                    const pinBtn = e.target.closest('.card-pin-btn');
+                    const pinBtn = e.target.closest('.card-pin-btn, .offline-pin-btn');
                     if (pinBtn && pinBtn.dataset.pinFlight) {
                         e.stopPropagation();
                         const card = pinBtn.closest('.flight-card');
@@ -1665,268 +1734,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function getActiveRouteList() {
-        const list = [...userFlights, ...liveFlights];
-        
-        // If there's an active search query that looks like a flight number,
-        // and it is not in the list, dynamically inject it as a scheduled flight!
-        if (searchFilter) {
-            let query = searchFilter.replace(/\s+/g, '').toUpperCase();
-            
-            // Normalize ICAO query to IATA query (e.g. QFA123 -> QF123)
-            const icaoMatch = query.match(/^([A-Z]{3})(\d{1,4}[A-Z]?)$/);
-            if (icaoMatch && window.AIRLINES) {
-                const icaoPrefix = icaoMatch[1].toUpperCase();
-                const numPart = icaoMatch[2];
-                if (window.AIRLINES[icaoPrefix]) {
-                    query = window.AIRLINES[icaoPrefix].code + numPart;
-                }
-            }
-            
-            if (/^[A-Z]{2,3}\d{1,4}$/.test(query)) {
-                const exists = list.some(f => f.flightNo.toUpperCase() === query);
-                if (!exists) {
-                    // Extract airline code
-                    const match = query.match(/^([A-Z]{2,3})(\d{1,4})$/);
-                    let airlinePrefix = match[1];
-                    let airlineCode = "QFA"; // Default
-                    if (airlinePrefix === "QF") airlineCode = "QFA";
-                    else if (airlinePrefix === "VA") airlineCode = "VOZ";
-                    else if (airlinePrefix === "JQ") airlineCode = "JST";
-                    else if (airlinePrefix === "ZL") airlineCode = "RXA";
-                    else {
-                        // Look up in window.AIRLINES if there's any airline starting with that prefix or having that code
-                        const found = Object.keys(window.AIRLINES).find(key => window.AIRLINES[key].code === airlinePrefix);
-                        if (found) airlineCode = found;
-                    }
-                    
-                    // Generate flight details
-                    const now = Date.now();
-                    const hourEpoch = Math.floor(now / (60 * 60 * 1000));
-                    
-                    const KNOWN_FLIGHTS_SCHEDULE = {
-                        'QQ4359': { origin: 'MOV', dest: 'BNE', aircraft: 'Fokker 100', daysOfWeek: [3, 4], timeStr: '15:25', durationMs: 86 * 60 * 1000 }, // Wed/Thu at 3:25 PM
-                        'QF1929': { origin: 'EMD', dest: 'BNE', aircraft: 'Dash 8 Q400', registration: 'VH-QQA', isDaily: true } // Daily Emerald-Brisbane
-                    };
-                    
-                    let originObj, destObj, departureTime, aircraftType, registration, customDurationMs = null;
-                    
-                    const normalizedQuery = query.toUpperCase();
-                    if (KNOWN_FLIGHTS_SCHEDULE[normalizedQuery]) {
-                        const sched = KNOWN_FLIGHTS_SCHEDULE[normalizedQuery];
-                        originObj = window.AIRPORTS[sched.origin] || window.AIRPORTS['SYD'];
-                        destObj = window.AIRPORTS[sched.dest] || window.AIRPORTS['MEL'];
-                        aircraftType = sched.aircraft || 'Boeing 737-800';
-                        registration = sched.registration || 'VH-QQA';
-                        if (sched.durationMs) customDurationMs = sched.durationMs;
-                        
-                        if (sched.isDaily) {
-                            departureTime = new Date(now + 150 * 60 * 1000); // 2.5 hours in future (today)
-                        } else {
-                            // Calculate next Wednesday (3) or Thursday (4)
-                            const daysOfWeek = sched.daysOfWeek;
-                            const [hours, minutes] = sched.timeStr.split(':').map(Number);
-                            
-                            let nextDate = null;
-                            let minDiffMs = Infinity;
-                            
-                            daysOfWeek.forEach(targetDay => {
-                                const tempDate = new Date(now);
-                                const currentDay = tempDate.getDay();
-                                let daysUntilTarget = (targetDay - currentDay + 7) % 7;
-                                if (daysUntilTarget === 0 && (tempDate.getHours() > hours || (tempDate.getHours() === hours && tempDate.getMinutes() >= minutes))) {
-                                    daysUntilTarget = 7;
-                                }
-                                tempDate.setDate(tempDate.getDate() + daysUntilTarget);
-                                tempDate.setHours(hours, minutes, 0, 0);
-                                
-                                const diff = tempDate.getTime() - now;
-                                if (diff < minDiffMs) {
-                                    minDiffMs = diff;
-                                    nextDate = tempDate;
-                                }
-                            });
-                            departureTime = nextDate;
-                        }
-                    } else {
-                        // Network & Fleet Heuristics Engine
-                        const hubsCapitals = ['SYD', 'MEL', 'BNE', 'ADL', 'PER'];
-                        const regionalSpokes = ['EMD', 'MOV', 'WGA', 'ABX', 'CBR', 'CNS', 'HBA', 'MQL', 'PQQ', 'DPO', 'LST', 'MKY', 'TSV'];
-                        
-                        // Seed hash from flight query to keep route consistent
-                        let hash = 0;
-                        for (let i = 0; i < normalizedQuery.length; i++) {
-                            hash = normalizedQuery.charCodeAt(i) + ((hash << 5) - hash);
-                        }
-                        const seed = Math.abs(hash);
-                        
-                        // Parse flight number
-                        const match = normalizedQuery.match(/^([A-Z]{2,3})(\d{1,4})$/);
-                        const carrier = match ? match[1] : airlineCode;
-                        const number = match ? parseInt(match[2], 10) : 100;
-                        
-                        if (carrier === 'QF' || carrier === 'QFA') {
-                            if (number >= 1000 && number < 3000) {
-                                // QantasLink regional turboprop
-                                aircraftType = 'Dash 8 Q400';
-                                registration = 'VH-QO' + String.fromCharCode(65 + (seed % 26)) + String.fromCharCode(65 + ((seed + 1) % 26));
-                                
-                                const spoke = regionalSpokes[seed % regionalSpokes.length];
-                                const hub = hubsCapitals[(seed + 2) % hubsCapitals.length];
-                                if (seed % 2 === 0) {
-                                    originObj = window.AIRPORTS[spoke] || window.AIRPORTS['EMD'];
-                                    destObj = window.AIRPORTS[hub] || window.AIRPORTS['BNE'];
-                                } else {
-                                    originObj = window.AIRPORTS[hub] || window.AIRPORTS['BNE'];
-                                    destObj = window.AIRPORTS[spoke] || window.AIRPORTS['EMD'];
-                                }
-                            } else {
-                                // Qantas Mainline jet
-                                aircraftType = seed % 4 === 0 ? 'Airbus A330-200' : 'Boeing 737-800';
-                                registration = aircraftType.startsWith('Airbus') ? 
-                                    'VH-EB' + String.fromCharCode(65 + (seed % 26)) : 
-                                    'VH-XZ' + String.fromCharCode(65 + (seed % 26));
-                                    
-                                const hub1 = hubsCapitals[seed % hubsCapitals.length];
-                                let hub2 = hubsCapitals[(seed + 3) % hubsCapitals.length];
-                                if (hub1 === hub2) hub2 = hubsCapitals[(seed + 1) % hubsCapitals.length];
-                                
-                                originObj = window.AIRPORTS[hub1];
-                                destObj = window.AIRPORTS[hub2];
-                            }
-                        } else if (carrier === 'VA' || carrier === 'VOZ') {
-                            // Virgin Australia trunk or minor holiday route
-                            aircraftType = 'Boeing 737-800';
-                            registration = 'VH-VU' + String.fromCharCode(65 + (seed % 26));
-                            
-                            const cities = [...hubsCapitals, 'OOL', 'CNS', 'HBA', 'TSV'];
-                            const city1 = cities[seed % cities.length];
-                            let city2 = cities[(seed + 4) % cities.length];
-                            if (city1 === city2) city2 = cities[(seed + 1) % cities.length];
-                            
-                            originObj = window.AIRPORTS[city1];
-                            destObj = window.AIRPORTS[city2];
-                        } else if (carrier === 'JQ' || carrier === 'JST') {
-                            // Jetstar budget holiday route
-                            aircraftType = 'Airbus A320';
-                            registration = 'VH-VQ' + String.fromCharCode(65 + (seed % 26));
-                            
-                            const leisureDest = ['SYD', 'MEL', 'BNE', 'OOL', 'CNS', 'HBA', 'MCY', 'TSV', 'AVV'];
-                            const city1 = leisureDest[seed % leisureDest.length];
-                            let city2 = leisureDest[(seed + 2) % leisureDest.length];
-                            if (city1 === city2) city2 = leisureDest[(seed + 1) % leisureDest.length];
-                            
-                            originObj = window.AIRPORTS[city1];
-                            destObj = window.AIRPORTS[city2];
-                        } else if (carrier === 'ZL' || carrier === 'RXA') {
-                            if (number < 1000) {
-                                // Rex Regional SAAB turboprop
-                                aircraftType = 'Saab 340B';
-                                registration = 'VH-ZX' + String.fromCharCode(65 + (seed % 26));
-                                
-                                const spoke = regionalSpokes[seed % regionalSpokes.length];
-                                const hub = hubsCapitals[(seed + 1) % hubsCapitals.length];
-                                if (seed % 2 === 0) {
-                                    originObj = window.AIRPORTS[spoke] || window.AIRPORTS['WGA'];
-                                    destObj = window.AIRPORTS[hub] || window.AIRPORTS['SYD'];
-                                } else {
-                                    originObj = window.AIRPORTS[hub] || window.AIRPORTS['SYD'];
-                                    destObj = window.AIRPORTS[spoke] || window.AIRPORTS['WGA'];
-                                }
-                            } else {
-                                // Rex mainline Jet
-                                aircraftType = 'Boeing 737-800';
-                                registration = 'VH-8RP';
-                                
-                                const jetHubs = ['SYD', 'MEL', 'BNE', 'OOL', 'ADL'];
-                                const city1 = jetHubs[seed % jetHubs.length];
-                                let city2 = jetHubs[(seed + 2) % jetHubs.length];
-                                if (city1 === city2) city2 = jetHubs[(seed + 1) % jetHubs.length];
-                                
-                                originObj = window.AIRPORTS[city1];
-                                destObj = window.AIRPORTS[city2];
-                            }
-                        } else if (carrier === 'QQ' || carrier === 'UTY') {
-                            // Alliance FIFO / Mining Charter
-                            aircraftType = seed % 2 === 0 ? 'Fokker 100' : 'Embraer E190';
-                            registration = aircraftType === 'Fokker 100' ? 
-                                'VH-FK' + String.fromCharCode(65 + (seed % 26)) : 
-                                'VH-XQ' + String.fromCharCode(65 + (seed % 26));
-                                
-                            const miningSpokes = ['MOV', 'ISA', 'EMD', 'MKY', 'TSV'];
-                            const hub = 'BNE'; // Alliance's main FIFO hub
-                            
-                            if (seed % 2 === 0) {
-                                originObj = window.AIRPORTS[miningSpokes[seed % miningSpokes.length]] || window.AIRPORTS['MOV'];
-                                destObj = window.AIRPORTS[hub];
-                            } else {
-                                originObj = window.AIRPORTS[hub];
-                                destObj = window.AIRPORTS[miningSpokes[seed % miningSpokes.length]] || window.AIRPORTS['MOV'];
-                            }
-                        } else {
-                            // Generic fallback
-                            const airportKeys = Object.keys(window.AIRPORTS).filter(k => window.AIRPORTS[k].state !== 'INTL');
-                            const originKey = airportKeys[seed % airportKeys.length];
-                            let destKey = airportKeys[(seed + 3) % airportKeys.length];
-                            if (destKey === originKey) destKey = airportKeys[(seed + 1) % airportKeys.length];
-                            
-                            originObj = window.AIRPORTS[originKey];
-                            destObj = window.AIRPORTS[destKey];
-                            aircraftType = 'Boeing 737-800';
-                            registration = 'VH-VHD';
-                        }
-                        
-                        departureTime = new Date(now + 150 * 60 * 1000); // 2.5 hours in future
-                    }
-                    
-                    let airlineName = "Charter / Cargo / General Aviation";
-                    let airlineColor = "#6b7280";
-                    let isLight = true;
-                    if (window.AIRLINES[airlineCode]) {
-                        const al = window.AIRLINES[airlineCode];
-                        airlineName = al.name;
-                        airlineColor = al.color;
-                        isLight = al.textLight;
-                    }
-                    
-                    const distKm = Math.round(simulator.getGreatCircleDistance(originObj.lat, originObj.lon, destObj.lat, destObj.lon));
-                    // Cruise speed around 800 km/h
-                    const durationMs = customDurationMs || (Math.round((distKm / 800) * 3600 * 1000) + (15 * 60 * 1000)); // +15 min taxi
-
-                    list.push({
-                        id: `DYNAMIC-${query}-${hourEpoch}`,
-                        flightNo: query,
-                        callsign: query,
-                        airline: airlineName,
-                        airlineCode: airlineCode,
-                        airlineColor: airlineColor,
-                        airlineTextLight: isLight,
-                        aircraftType: aircraftType,
-                        registration: registration,
-                        maxAltitude: 39000,
-                        maxSpeed: 450,
-                        origin: originObj,
-                        dest: destObj,
-                        distanceKm: distKm,
-                        durationMs: durationMs,
-                        departureTime: departureTime,
-                        arrivalTime: new Date(departureTime.getTime() + durationMs),
-                        status: 'Scheduled',
-                        delayMinutes: 0,
-                        progress: 0,
-                        currentLat: originObj.lat,
-                        currentLon: originObj.lon,
-                        currentAlt: 0,
-                        currentSpeed: 0,
-                        currentHeading: 0,
-                        verticalRate: 0,
-                        history: [],
-                        isLive: true
-                    });
-                }
-            }
-        }
-        
-        return list;
+        return userFlights.length > 0 ? [...userFlights, ...liveFlights] : liveFlights;
     }
 
     // 10. Selection Orchestrator
@@ -2808,117 +2616,6 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    const BOOKED_TEMPLATES = [
-        { flightNo: 'QF401', airlineCode: 'QFA', origin: 'SYD', dest: 'MEL' },
-        { flightNo: 'QF415', airlineCode: 'QFA', origin: 'BNE', dest: 'SYD' },
-        { flightNo: 'VA820', airlineCode: 'VOZ', origin: 'MEL', dest: 'SYD' },
-        { flightNo: 'VA854', airlineCode: 'VOZ', origin: 'SYD', dest: 'BNE' },
-        { flightNo: 'JQ502', airlineCode: 'JST', origin: 'MEL', dest: 'OOM' },
-        { flightNo: 'JQ610', airlineCode: 'JST', origin: 'SYD', dest: 'OOL' },
-        { flightNo: 'ZL210', airlineCode: 'RXA', origin: 'SYD', dest: 'WGA' },
-        { flightNo: 'ZL342', airlineCode: 'RXA', origin: 'MEL', dest: 'ABX' },
-        { flightNo: 'QF510', airlineCode: 'QFA', origin: 'SYD', dest: 'BNE' },
-        { flightNo: 'QF612', airlineCode: 'QFA', origin: 'MEL', dest: 'BNE' },
-        { flightNo: 'VA912', airlineCode: 'VOZ', origin: 'BNE', dest: 'MEL' },
-        { flightNo: 'VA1420', airlineCode: 'VOZ', origin: 'ADL', dest: 'MEL' },
-        { flightNo: 'JQ720', airlineCode: 'JST', origin: 'MEL', dest: 'HBA' },
-        { flightNo: 'JQ812', airlineCode: 'JST', origin: 'SYD', dest: 'CNS' },
-        { flightNo: 'QF742', airlineCode: 'QFA', origin: 'ADL', dest: 'SYD' },
-        { flightNo: 'QF802', airlineCode: 'QFA', origin: 'CBR', dest: 'MEL' },
-        { flightNo: 'VA212', airlineCode: 'VOZ', origin: 'SYD', dest: 'ADL' },
-        { flightNo: 'VA315', airlineCode: 'VOZ', origin: 'MEL', dest: 'ADL' },
-        { flightNo: 'ZL510', airlineCode: 'RXA', origin: 'ADL', dest: 'WGA' },
-        { flightNo: 'JQ902', airlineCode: 'JST', origin: 'OOL', dest: 'SYD' },
-        { flightNo: 'VA946', airlineCode: 'VOZ', origin: 'BNE', dest: 'SYD' }
-    ];
-
-    function generateBookedScheduledFlights(now) {
-        const flights = [];
-        BOOKED_TEMPLATES.forEach((t, i) => {
-            const hourEpoch = Math.floor(now / (60 * 60 * 1000));
-            const seed = hourEpoch + i;
-            const rand = Math.sin(seed) * 10000;
-            const uRand = Math.abs(rand - Math.floor(rand));
-
-            const departureTime = new Date(now + (i * 12 * 60 * 1000));
-            
-            let delayMinutes = 0;
-            let status = "Scheduled";
-
-            const timeToDepMins = i * 12;
-            if (timeToDepMins < 30) {
-                if (uRand < 0.20) {
-                    status = "Delayed";
-                    delayMinutes = Math.floor(uRand * 40) + 15;
-                } else if (uRand < 0.50) {
-                    status = "Boarding";
-                } else {
-                    status = "Scheduled";
-                }
-            } else {
-                if (uRand < 0.15) {
-                    status = "Delayed";
-                    delayMinutes = Math.floor(uRand * 30) + 10;
-                } else {
-                    status = "Scheduled";
-                }
-            }
-
-            const originObj = window.AIRPORTS[t.origin] ? window.AIRPORTS[t.origin] : { code: t.origin, lat: -33.946, lon: 151.177, name: `${t.origin} Airport`, city: t.origin, state: 'New South Wales' };
-            const destObj = window.AIRPORTS[t.dest] ? window.AIRPORTS[t.dest] : { code: t.dest, lat: -37.673, lon: 144.843, name: `${t.dest} Airport`, city: t.dest, state: 'Victoria' };
-
-            const lat = originObj.lat;
-            const lon = originObj.lon;
-
-            const distanceKm = simulator.getGreatCircleDistance(originObj.lat, originObj.lon, destObj.lat, destObj.lon);
-            const durationMs = (distanceKm / 750) * 3600 * 1000;
-            const arrivalTime = new Date(departureTime.getTime() + durationMs);
-
-            let airlineName = "Charter / Cargo / General Aviation";
-            let airlineColor = "#6b7280";
-            let isLight = true;
-            
-            if (window.AIRLINES[t.airlineCode]) {
-                const al = window.AIRLINES[t.airlineCode];
-                airlineName = al.name;
-                airlineColor = al.color;
-                isLight = al.textLight;
-            }
-
-            flights.push({
-                id: `SCHED-${t.flightNo}-${hourEpoch}`,
-                flightNo: t.flightNo,
-                callsign: t.flightNo,
-                airline: airlineName,
-                airlineCode: t.airlineCode,
-                airlineColor: airlineColor,
-                airlineTextLight: isLight,
-                aircraftType: 'Boeing 737-800',
-                registration: `VH-VH${i}`,
-                maxAltitude: 39000,
-                maxSpeed: 450,
-                origin: originObj,
-                dest: destObj,
-                distanceKm: Math.round(distanceKm),
-                durationMs: Math.round(durationMs),
-                departureTime: departureTime,
-                arrivalTime: arrivalTime,
-                status: status,
-                delayMinutes: delayMinutes,
-                progress: 0,
-                currentLat: lat,
-                currentLon: lon,
-                currentAlt: 0,
-                currentSpeed: 0,
-                currentHeading: 0,
-                verticalRate: 0,
-                history: [],
-                isLive: true
-            });
-        });
-        return flights;
-    }
-
     function parseFR24RawFeed(raw) {
         if (!raw) return [];
         const flights = [];
@@ -3098,8 +2795,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
         
-        const bookedFlights = generateBookedScheduledFlights(now);
-        return [...flights, ...bookedFlights];
+        return flights;
     }
 
     function updateLiveIndicator(text, type) {

@@ -43,7 +43,36 @@ const CACHE_TTL_MS = 5000; // 5 seconds cache
 // In-memory cache for on-demand aircraft & route enrichment (24 hours TTL)
 const aircraftDetailsCache = new Map();
 const inFlightDetailsPromises = new Map();
+const flightRouteCache = new Map();
 const AIRCRAFT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+// Common Australian & major international ICAO -> IATA airport lookup for HexDB route resolution
+const ICAO_TO_IATA = {
+    'YSSY': 'SYD', 'YMML': 'MEL', 'YBBN': 'BNE', 'YPPH': 'PER', 'YPAD': 'ADL',
+    'YSCB': 'CBR', 'YPDN': 'DRW', 'YMHB': 'HBA', 'YBCG': 'OOL', 'YBCS': 'CNS',
+    'YBTL': 'TSV', 'YBMK': 'MKY', 'YBRK': 'ROK', 'YWLM': 'NTL', 'YMLT': 'LST',
+    'YBAS': 'ASP', 'YBRM': 'BME', 'YPPD': 'PHE', 'YPKA': 'KTA', 'YMAV': 'AVV',
+    'YBSU': 'MCY', 'YEML': 'EMD', 'YMRB': 'MOV', 'YSWG': 'WGA', 'YMAY': 'ABX',
+    'YBMA': 'ISA', 'YBNA': 'BNK', 'YBPN': 'PPP', 'YBHM': 'HTI', 'YGLA': 'GLT',
+    'YBUD': 'BDB', 'YHBA': 'HVB', 'YROM': 'RMA', 'YPMQ': 'PQQ', 'YCFS': 'CFS',
+    'YMDG': 'DGE', 'YSDU': 'DBO', 'YTAM': 'TMW', 'YARM': 'ARM', 'YMIA': 'MQL',
+    'YDPO': 'DPO', 'YWYY': 'BWT', 'YPKG': 'KGI', 'YPKU': 'KNX', 'YPGV': 'GOV',
+    'YAYE': 'AYQ', 'YPXM': 'XCH', 'NZAA': 'AKL', 'NZCH': 'CHC', 'NZWN': 'WLG',
+    'NZQN': 'ZQN', 'WSSS': 'SIN', 'VHHH': 'HKG', 'OMDB': 'DXB', 'OTHH': 'DOH',
+    'OMAA': 'AUH', 'KLAX': 'LAX', 'KSFO': 'SFO', 'KDFW': 'DFW', 'EGLL': 'LHR',
+    'RJTT': 'HND', 'RJAA': 'NRT', 'RKSI': 'ICN', 'WMKK': 'KUL', 'VTBS': 'BKK',
+    'WADD': 'DPS', 'WIII': 'CGK', 'NFFN': 'NAN', 'AYPY': 'POM', 'RPLL': 'MNL',
+    'RCTP': 'TPE', 'ZSPD': 'PVG', 'ZGGG': 'CAN', 'ZBAA': 'PEK', 'VVTS': 'SGN'
+};
+
+function resolveIcaoToAirport(icao) {
+    const clean = (icao || '').trim().toUpperCase();
+    const iata = ICAO_TO_IATA[clean] || (clean.length === 4 && clean.startsWith('Y') && AIRPORTS && AIRPORTS[clean.slice(1)] ? clean.slice(1) : clean);
+    if (AIRPORTS && AIRPORTS[iata]) {
+        return { code: AIRPORTS[iata].code, city: AIRPORTS[iata].city, name: AIRPORTS[iata].name };
+    }
+    return { code: iata, city: iata, name: iata };
+}
 
 const MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -316,118 +345,6 @@ function fetchAircraftPhoto(registration, airline = '', model = '') {
     return tryNextQuery(0);
 }
 
-const BOOKED_TEMPLATES = [
-    { flightNo: 'QF401', airlineCode: 'QFA', origin: 'SYD', dest: 'MEL' },
-    { flightNo: 'QF415', airlineCode: 'QFA', origin: 'BNE', dest: 'SYD' },
-    { flightNo: 'VA820', airlineCode: 'VOZ', origin: 'MEL', dest: 'SYD' },
-    { flightNo: 'VA854', airlineCode: 'VOZ', origin: 'SYD', dest: 'BNE' },
-    { flightNo: 'JQ502', airlineCode: 'JST', origin: 'MEL', dest: 'OOM' },
-    { flightNo: 'JQ610', airlineCode: 'JST', origin: 'SYD', dest: 'OOL' },
-    { flightNo: 'ZL210', airlineCode: 'RXA', origin: 'SYD', dest: 'WGA' },
-    { flightNo: 'ZL342', airlineCode: 'RXA', origin: 'MEL', dest: 'ABX' },
-    { flightNo: 'QF510', airlineCode: 'QFA', origin: 'SYD', dest: 'BNE' },
-    { flightNo: 'QF612', airlineCode: 'QFA', origin: 'MEL', dest: 'BNE' },
-    { flightNo: 'VA912', airlineCode: 'VOZ', origin: 'BNE', dest: 'MEL' },
-    { flightNo: 'VA1420', airlineCode: 'VOZ', origin: 'ADL', dest: 'MEL' },
-    { flightNo: 'JQ720', airlineCode: 'JST', origin: 'MEL', dest: 'HBA' },
-    { flightNo: 'JQ812', airlineCode: 'JST', origin: 'SYD', dest: 'CNS' },
-    { flightNo: 'QF742', airlineCode: 'QFA', origin: 'ADL', dest: 'SYD' },
-    { flightNo: 'QF802', airlineCode: 'QFA', origin: 'CBR', dest: 'MEL' },
-    { flightNo: 'VA212', airlineCode: 'VOZ', origin: 'SYD', dest: 'ADL' },
-    { flightNo: 'VA315', airlineCode: 'VOZ', origin: 'MEL', dest: 'ADL' },
-    { flightNo: 'ZL510', airlineCode: 'RXA', origin: 'ADL', dest: 'WGA' },
-    { flightNo: 'JQ902', airlineCode: 'JST', origin: 'OOL', dest: 'SYD' },
-    { flightNo: 'VA946', airlineCode: 'VOZ', origin: 'BNE', dest: 'SYD' }
-];
-
-function generateBookedScheduledFlights(now) {
-    const flights = [];
-    BOOKED_TEMPLATES.forEach((t, i) => {
-        const hourEpoch = Math.floor(now / (60 * 60 * 1000));
-        const seed = hourEpoch + i;
-        const rand = Math.sin(seed) * 10000;
-        const uRand = Math.abs(rand - Math.floor(rand));
-
-        const departureTime = new Date(now + (i * 12 * 60 * 1000));
-        
-        let delayMinutes = 0;
-        let status = "Scheduled";
-
-        const timeToDepMins = i * 12;
-        if (timeToDepMins < 30) {
-            if (uRand < 0.20) {
-                status = "Delayed";
-                delayMinutes = Math.floor(uRand * 40) + 15;
-            } else if (uRand < 0.50) {
-                status = "Boarding";
-            } else {
-                status = "Scheduled";
-            }
-        } else {
-            if (uRand < 0.15) {
-                status = "Delayed";
-                delayMinutes = Math.floor(uRand * 30) + 10;
-            } else {
-                status = "Scheduled";
-            }
-        }
-
-        const originObj = AIRPORTS && AIRPORTS[t.origin] ? AIRPORTS[t.origin] : { code: t.origin, lat: -33.946, lon: 151.177, name: `${t.origin} Airport`, city: t.origin, state: 'New South Wales' };
-        const destObj = AIRPORTS && AIRPORTS[t.dest] ? AIRPORTS[t.dest] : { code: t.dest, lat: -37.673, lon: 144.843, name: `${t.dest} Airport`, city: t.dest, state: 'Victoria' };
-
-        const lat = originObj.lat;
-        const lon = originObj.lon;
-
-        const distanceKm = getDistance(originObj.lat, originObj.lon, destObj.lat, destObj.lon);
-        const durationMs = (distanceKm / 750) * 3600 * 1000;
-        const arrivalTime = new Date(departureTime.getTime() + durationMs);
-
-        let airlineName = "Charter / Cargo / General Aviation";
-        let airlineColor = "#6b7280";
-        let isLight = true;
-        
-        if (AIRLINES && AIRLINES[t.airlineCode]) {
-            const al = AIRLINES[t.airlineCode];
-            airlineName = al.name;
-            airlineColor = al.color;
-            isLight = al.textLight;
-        }
-
-        flights.push({
-            id: `SCHED-${t.flightNo}-${hourEpoch}`,
-            flightNo: t.flightNo,
-            callsign: t.flightNo,
-            hex: `7C${('0000' + i.toString(16).toUpperCase()).slice(-4)}`,
-            airline: airlineName,
-            airlineCode: t.airlineCode,
-            airlineColor: airlineColor,
-            airlineTextLight: isLight,
-            aircraftType: 'Boeing 737-800',
-            registration: `VH-VH${i}`,
-            maxAltitude: 39000,
-            maxSpeed: 450,
-            origin: originObj,
-            dest: destObj,
-            distanceKm: Math.round(distanceKm),
-            durationMs: Math.round(durationMs),
-            departureTime: departureTime,
-            arrivalTime: arrivalTime,
-            status: status,
-            delayMinutes: delayMinutes,
-            progress: 0,
-            currentLat: lat,
-            currentLon: lon,
-            currentAlt: 0,
-            currentSpeed: 0,
-            currentHeading: 0,
-            verticalRate: 0,
-            history: [],
-            isLive: true
-        });
-    });
-    return flights;
-}
-
 // Map raw feed data to tracking flight model
 function parseFlightRadar24Data(raw) {
     if (!raw) return [];
@@ -653,20 +570,18 @@ const server = http.createServer((req, res) => {
         return;
     }
 
-    // 1. API Route: Fetch Live Flights
+    // 1. API Route: Fetch Live Flights (100% real live FR24 data — no synthetic flights)
     if (safeUrl === '/api/live-flights') {
         const now = Date.now();
         
         // Serve cached version if fresh
         if (fr24Cache.data && (now - fr24Cache.timestamp < CACHE_TTL_MS)) {
-            const bookedFlights = generateBookedScheduledFlights(now);
-            const combinedFlights = [...fr24Cache.data, ...bookedFlights];
             sendJsonResponse(req, res, { 
                 success: true, 
                 fallback: false,
                 cached: true,
-                flightsCount: combinedFlights.length,
-                flights: combinedFlights 
+                flightsCount: fr24Cache.data.length,
+                flights: fr24Cache.data 
             });
             return;
         }
@@ -692,29 +607,25 @@ const server = http.createServer((req, res) => {
 
         inFlightFr24Promise
             .then(flights => {
-                const bookedFlights = generateBookedScheduledFlights(Date.now());
-                const combinedFlights = [...flights, ...bookedFlights];
                 sendJsonResponse(req, res, { 
                     success: true, 
                     fallback: false,
                     cached: false,
-                    flightsCount: combinedFlights.length,
-                    flights: combinedFlights 
+                    flightsCount: flights.length,
+                    flights: flights 
                 });
             })
             .catch(err => {
                 console.log("FlightRadar24 fetch failed, using fallback metrics:", err.message);
                 
                 if (fr24Cache.data) {
-                    const bookedFlights = generateBookedScheduledFlights(Date.now());
-                    const combinedFlights = [...fr24Cache.data, ...bookedFlights];
                     sendJsonResponse(req, res, { 
                         success: true, 
                         fallback: false,
                         cached: true,
                         stale: true,
-                        flightsCount: combinedFlights.length,
-                        flights: combinedFlights 
+                        flightsCount: fr24Cache.data.length,
+                        flights: fr24Cache.data 
                     });
                     return;
                 }
@@ -725,6 +636,67 @@ const server = http.createServer((req, res) => {
                     error: err.message,
                     flights: [] 
                 });
+            });
+        return;
+    }
+
+    // 1b. API Route: Lookup Real Flight Route via HexDB (for offline/unlaunched flight searches)
+    if (safeUrl === '/api/flight-route') {
+        let parsedUrl;
+        try {
+            parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
+        } catch (e) {
+            sendJsonResponse(req, res, { success: false, route: null }, 400);
+            return;
+        }
+
+        const rawFlight = (parsedUrl.searchParams.get('flight') || '').replace(/\s+/g, '').toUpperCase();
+        if (!/^[A-Z]{2,3}\d{1,4}[A-Z]?$/.test(rawFlight)) {
+            sendJsonResponse(req, res, { success: true, route: null });
+            return;
+        }
+
+        // Convert IATA flight number (e.g. QF401) to ICAO callsign (e.g. QFA401) for HexDB
+        let icaoCallsign = rawFlight;
+        const iataMatch = rawFlight.match(/^([A-Z]{2})(\d{1,4}[A-Z]?)$/);
+        if (iataMatch && IATA_TO_AIRLINE_KEY.has(iataMatch[1])) {
+            icaoCallsign = IATA_TO_AIRLINE_KEY.get(iataMatch[1]) + iataMatch[2];
+        }
+
+        const now = Date.now();
+        if (flightRouteCache.has(icaoCallsign)) {
+            const cached = flightRouteCache.get(icaoCallsign);
+            if (now - cached.timestamp < AIRCRAFT_CACHE_TTL_MS) {
+                sendJsonResponse(req, res, { success: true, cached: true, callsign: icaoCallsign, route: cached.route });
+                return;
+            }
+            flightRouteCache.delete(icaoCallsign);
+        }
+
+        fetchHexDBRoute(icaoCallsign)
+            .then(routeData => {
+                let resolved = null;
+                if (routeData && typeof routeData.route === 'string' && routeData.route.includes('-')) {
+                    const parts = routeData.route.split('-').map(p => p.trim()).filter(Boolean);
+                    if (parts.length >= 2) {
+                        const origin = resolveIcaoToAirport(parts[0]);
+                        const dest = resolveIcaoToAirport(parts[parts.length - 1]);
+                        resolved = {
+                            raw: routeData.route,
+                            origin: origin,
+                            dest: dest
+                        };
+                    }
+                }
+                flightRouteCache.set(icaoCallsign, { route: resolved, timestamp: Date.now() });
+                if (flightRouteCache.size > 1000) {
+                    const oldest = flightRouteCache.keys().next().value;
+                    flightRouteCache.delete(oldest);
+                }
+                sendJsonResponse(req, res, { success: true, cached: false, callsign: icaoCallsign, route: resolved });
+            })
+            .catch(() => {
+                sendJsonResponse(req, res, { success: true, callsign: icaoCallsign, route: null });
             });
         return;
     }

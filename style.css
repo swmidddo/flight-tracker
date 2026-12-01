@@ -2458,6 +2458,81 @@ body.mobile-optimized .plane-icon-div svg {
     margin-top: 4px;
 }
 
+/* Honest Offline / Not Currently Live Flight Search Card (v8.3) */
+.offline-flight-card {
+    background: var(--bg-tint-normal);
+    border: 1px solid var(--border-glass);
+    border-left: 3px solid var(--cyan);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.offline-flight-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.offline-flight-code {
+    font-family: var(--font-mono);
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--text-primary);
+}
+
+.offline-flight-desc {
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+
+.offline-flight-route {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: var(--bg-tint-subtle);
+    border: 1px solid var(--border-glass);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 0.74rem;
+    color: var(--text-muted);
+}
+
+.offline-flight-route strong {
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--cyan);
+}
+
+.offline-pin-btn {
+    width: 100%;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    border-radius: 8px;
+    padding: 9px 12px;
+    color: var(--amber);
+    font-family: var(--font-sans);
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.offline-pin-btn:hover {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: var(--amber);
+}
+
+.offline-pin-btn.pinned {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: var(--emerald);
+}
+
 /* Gold Halo & Star Marker on Map for Pinned Flights */
 .plane-pinned-ring {
     position: absolute;
