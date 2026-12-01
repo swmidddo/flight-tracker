@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '8.4';
+    const APP_VERSION = '8.5';
 
     function compareVersions(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
@@ -667,6 +667,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const airportMarkers = {};
     let routeSolidLine = null;
     let routeDashedLine = null;
+    let routeOriginMarker = null;
+    let routeDestMarker = null;
     let routeRenderedFlightId = null;
     let routeRenderedTrailColor = null;
     let routeRenderedDashedColor = null;
@@ -1134,6 +1136,73 @@ document.addEventListener('DOMContentLoaded', () => {
         renderFlightPathRoute(flights);
     }
 
+    // Unwrap a longitude relative to a reference longitude so trans-Pacific routes cross 180° seamlessly
+    function unwrapLonNear(lon, refLon) {
+        let adjusted = lon;
+        while (adjusted - refLon > 180) adjusted -= 360;
+        while (adjusted - refLon < -180) adjusted += 360;
+        return adjusted;
+    }
+
+    // Generate a smooth curved Great-Circle geodesic arc between two coordinates (antimeridian-safe)
+    function buildGreatCircleArc(lat1, lon1, lat2, lon2, segments = null, anchorRefLon = null) {
+        const distKm = simulator.getGreatCircleDistance(lat1, lon1, lat2, lon2);
+        const steps = segments || (distKm >= 5000 ? 64 : (distKm >= 1000 ? 40 : 24));
+        const pts = [];
+        let prevLon = anchorRefLon !== null ? unwrapLonNear(lon1, anchorRefLon) : lon1;
+        pts.push([lat1, prevLon]);
+
+        for (let i = 1; i <= steps; i++) {
+            const frac = i / steps;
+            const p = simulator.interpolatePosition(lat1, lon1, lat2, lon2, frac);
+            const unwrappedLon = unwrapLonNear(p.lon, prevLon);
+            pts.push([p.lat, unwrappedLon]);
+            prevLon = unwrappedLon;
+        }
+        return pts;
+    }
+
+    function createRouteEndpointMarker(lat, lon, role, airport) {
+        const isDep = role === 'dep';
+        const tag = isDep ? 'DEP' : 'ARR';
+        const code = escapeHtml(airport.code || (isDep ? 'ORG' : 'DST'));
+        const icon = L.divIcon({
+            className: 'route-endpoint-marker',
+            html: `
+                <div class="route-endpoint-pin ${isDep ? 'dep' : 'arr'}">
+                    <div class="route-endpoint-pill">
+                        <span class="route-endpoint-tag">${tag}</span>
+                        <span>${code}</span>
+                    </div>
+                    <div class="route-endpoint-stem"></div>
+                    <div class="route-endpoint-dot"></div>
+                </div>
+            `,
+            iconSize: [0, 0],
+            iconAnchor: [0, 0]
+        });
+
+        const marker = L.marker([lat, lon], {
+            icon: icon,
+            zIndexOffset: 1800
+        }).addTo(map);
+
+        const cityText = airport.city && airport.city !== airport.code ? ` — ${airport.city}` : '';
+        marker.bindTooltip(`${tag}: ${escapeHtml(airport.name || airport.code)}${escapeHtml(cityText)}`, {
+            direction: 'top',
+            offset: [0, -34],
+            className: 'plane-tooltip'
+        });
+
+        if (airport.code && window.AIRPORTS && window.AIRPORTS[airport.code]) {
+            marker.on('click', (e) => {
+                L.DomEvent.stopPropagation(e);
+                selectAirport(airport.code);
+            });
+        }
+        return marker;
+    }
+
     function clearFlightPathRoute() {
         if (routeSolidLine) {
             map.removeLayer(routeSolidLine);
@@ -1143,12 +1212,20 @@ document.addEventListener('DOMContentLoaded', () => {
             map.removeLayer(routeDashedLine);
             routeDashedLine = null;
         }
+        if (routeOriginMarker) {
+            map.removeLayer(routeOriginMarker);
+            routeOriginMarker = null;
+        }
+        if (routeDestMarker) {
+            map.removeLayer(routeDestMarker);
+            routeDestMarker = null;
+        }
         routeRenderedFlightId = null;
         routeRenderedTrailColor = null;
         routeRenderedDashedColor = null;
     }
 
-    // Render route polylines (updating in place when same flight to preserve smooth CSS dash animation)
+    // Render curved Great-Circle route arcs + DEP/ARR endpoint pins (updating in place when same flight)
     function renderFlightPathRoute(flights) {
         if (!selectedFlightId) {
             clearFlightPathRoute();
@@ -1163,26 +1240,44 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const isSameFlight = routeRenderedFlightId === flight.id;
         const currentLoc = [flight.currentLat, flight.currentLon];
-        const hasOrigin = flight.origin && flight.origin.lat !== null && flight.origin.lon !== null;
-        const hasDest = flight.dest && flight.dest.lat !== null && flight.dest.lon !== null;
+        const hasOrigin = flight.origin && Number.isFinite(flight.origin.lat) && Number.isFinite(flight.origin.lon);
+        const hasDest = flight.dest && Number.isFinite(flight.dest.lat) && Number.isFinite(flight.dest.lon);
 
-        // Dashed projected route line
+        // Compute curved Great-Circle arc ahead of the aircraft (or full origin->dest if not yet departed)
+        let originPinLatLng = hasOrigin ? [flight.origin.lat, unwrapLonNear(flight.origin.lon, flight.currentLon)] : null;
+        let destPinLatLng = hasDest ? [flight.dest.lat, unwrapLonNear(flight.dest.lon, flight.currentLon)] : null;
+
         if ((hasOrigin || hasDest) && !mobileOptimized) {
-            const startLoc = hasOrigin ? [flight.origin.lat, flight.origin.lon] : currentLoc;
-            const endLoc = hasDest ? [flight.dest.lat, flight.dest.lon] : currentLoc;
+            let dashedArcPts = [];
+            const isPreDeparture = flight.status === 'Scheduled' || flight.status === 'Boarding' || (flight.status === 'Delayed' && flight.currentAlt < 200);
+
+            if (isPreDeparture && hasOrigin && hasDest) {
+                dashedArcPts = buildGreatCircleArc(flight.origin.lat, flight.origin.lon, flight.dest.lat, flight.dest.lon, null, flight.currentLon);
+                originPinLatLng = dashedArcPts[0];
+                destPinLatLng = dashedArcPts[dashedArcPts.length - 1];
+            } else if (hasDest) {
+                dashedArcPts = buildGreatCircleArc(flight.currentLat, flight.currentLon, flight.dest.lat, flight.dest.lon, null, flight.currentLon);
+                destPinLatLng = dashedArcPts[dashedArcPts.length - 1];
+            } else if (hasOrigin) {
+                dashedArcPts = buildGreatCircleArc(flight.origin.lat, flight.origin.lon, flight.currentLat, flight.currentLon, null, flight.currentLon);
+                originPinLatLng = dashedArcPts[0];
+            }
+
             const dashedColor = flight.airlineColor || '#06b6d4';
 
-            if (isSameFlight && routeDashedLine && routeRenderedDashedColor === dashedColor) {
-                routeDashedLine.setLatLngs([startLoc, endLoc]);
-            } else {
-                if (routeDashedLine) map.removeLayer(routeDashedLine);
-                routeDashedLine = L.polyline([startLoc, endLoc], {
-                    color: dashedColor,
-                    weight: 1.5,
-                    className: 'flowing-route-line',
-                    opacity: 0.45
-                }).addTo(map);
-                routeRenderedDashedColor = dashedColor;
+            if (dashedArcPts.length >= 2) {
+                if (isSameFlight && routeDashedLine && routeRenderedDashedColor === dashedColor) {
+                    routeDashedLine.setLatLngs(dashedArcPts);
+                } else {
+                    if (routeDashedLine) map.removeLayer(routeDashedLine);
+                    routeDashedLine = L.polyline(dashedArcPts, {
+                        color: dashedColor,
+                        weight: 2,
+                        className: 'flowing-route-line',
+                        opacity: 0.55
+                    }).addTo(map);
+                    routeRenderedDashedColor = dashedColor;
+                }
             }
         } else if (routeDashedLine) {
             map.removeLayer(routeDashedLine);
@@ -1190,14 +1285,39 @@ document.addEventListener('DOMContentLoaded', () => {
             routeRenderedDashedColor = null;
         }
 
+        // Build solid altitude-colored flown trail (curved Great-Circle from origin -> first breadcrumb -> history -> currentLoc)
         let trackPoints = [];
+        const hasHistory = flight.history && flight.history.length > 0;
         if (hasOrigin) {
-            trackPoints.push([flight.origin.lat, flight.origin.lon]);
+            const firstHistPt = hasHistory ? flight.history[0] : currentLoc;
+            const originArc = buildGreatCircleArc(flight.origin.lat, flight.origin.lon, firstHistPt[0], firstHistPt[1], null, flight.currentLon);
+            originPinLatLng = originArc[0];
+            trackPoints = originArc;
+            if (hasHistory) {
+                let prevLon = trackPoints[trackPoints.length - 1][1];
+                for (let i = 1; i < flight.history.length; i++) {
+                    const hp = flight.history[i];
+                    const uLon = unwrapLonNear(hp[1], prevLon);
+                    trackPoints.push([hp[0], uLon]);
+                    prevLon = uLon;
+                }
+                const currULon = unwrapLonNear(flight.currentLon, prevLon);
+                trackPoints.push([flight.currentLat, currULon]);
+            }
+        } else if (hasHistory) {
+            let prevLon = unwrapLonNear(flight.history[0][1], flight.currentLon);
+            trackPoints.push([flight.history[0][0], prevLon]);
+            for (let i = 1; i < flight.history.length; i++) {
+                const hp = flight.history[i];
+                const uLon = unwrapLonNear(hp[1], prevLon);
+                trackPoints.push([hp[0], uLon]);
+                prevLon = uLon;
+            }
+            const currULon = unwrapLonNear(flight.currentLon, prevLon);
+            trackPoints.push([flight.currentLat, currULon]);
+        } else {
+            trackPoints.push(currentLoc);
         }
-        if (flight.history && flight.history.length > 0) {
-            trackPoints = trackPoints.concat(flight.history);
-        }
-        trackPoints.push(currentLoc);
 
         // Project short history vector backwards along heading when only current position is available
         if (trackPoints.length < 2 || (trackPoints.length === 2 && trackPoints[0][0] === trackPoints[1][0] && trackPoints[0][1] === trackPoints[1][1])) {
@@ -1213,7 +1333,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 const lat2 = Math.asin(Math.sin(lat1) * Math.cos(dR) + Math.cos(lat1) * Math.sin(dR) * Math.cos(headingRad));
                 const lon2 = lon1 + Math.atan2(Math.sin(headingRad) * Math.sin(dR) * Math.cos(lat1), Math.cos(dR) - Math.sin(lat1) * Math.sin(lat2));
 
-                const projLoc = [lat2 * 180 / Math.PI, (lon2 * 180 / Math.PI + 540) % 360 - 180];
+                const projLon = unwrapLonNear((lon2 * 180 / Math.PI + 540) % 360 - 180, flight.currentLon);
+                const projLoc = [lat2 * 180 / Math.PI, projLon];
                 trackPoints = [projLoc, currentLoc];
             }
         }
@@ -1243,6 +1364,24 @@ document.addEventListener('DOMContentLoaded', () => {
             map.removeLayer(routeSolidLine);
             routeSolidLine = null;
             routeRenderedTrailColor = null;
+        }
+
+        // Render distinct DEP / ARR endpoint pin badges (recreate only when selected flight changes)
+        if (!isSameFlight) {
+            if (routeOriginMarker) {
+                map.removeLayer(routeOriginMarker);
+                routeOriginMarker = null;
+            }
+            if (routeDestMarker) {
+                map.removeLayer(routeDestMarker);
+                routeDestMarker = null;
+            }
+            if (originPinLatLng && flight.origin) {
+                routeOriginMarker = createRouteEndpointMarker(originPinLatLng[0], originPinLatLng[1], 'dep', flight.origin);
+            }
+            if (destPinLatLng && flight.dest) {
+                routeDestMarker = createRouteEndpointMarker(destPinLatLng[0], destPinLatLng[1], 'arr', flight.dest);
+            }
         }
 
         routeRenderedFlightId = flight.id;
@@ -1971,11 +2110,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const f = list.find(flight => flight.id === id);
             if (f) {
                 const points = [[f.currentLat, f.currentLon]];
-                if (f.origin && f.origin.lat !== null && f.origin.lon !== null) {
-                    points.push([f.origin.lat, f.origin.lon]);
+                if (f.origin && Number.isFinite(f.origin.lat) && Number.isFinite(f.origin.lon)) {
+                    points.push([f.origin.lat, unwrapLonNear(f.origin.lon, f.currentLon)]);
                 }
-                if (f.dest && f.dest.lat !== null && f.dest.lon !== null) {
-                    points.push([f.dest.lat, f.dest.lon]);
+                if (f.dest && Number.isFinite(f.dest.lat) && Number.isFinite(f.dest.lon)) {
+                    points.push([f.dest.lat, unwrapLonNear(f.dest.lon, f.currentLon)]);
                 }
                 
                 const isMobile = window.innerWidth <= 600;
@@ -2080,8 +2219,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         destinations.forEach(code => {
             const other = window.AIRPORTS[code];
-            if (other && other.lat !== null) {
-                const line = L.polyline([[ap.lat, ap.lon], [other.lat, other.lon]], {
+            if (other && Number.isFinite(other.lat) && Number.isFinite(other.lon)) {
+                const arcPts = buildGreatCircleArc(ap.lat, ap.lon, other.lat, other.lon, 24, ap.lon);
+                const line = L.polyline(arcPts, {
                     color: '#06b6d4',
                     weight: 1.5,
                     dashArray: '3, 5',
