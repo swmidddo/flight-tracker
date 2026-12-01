@@ -182,6 +182,7 @@ class FlightSimulator {
             currentSpeed: 0,
             currentHeading: 0,
             verticalRate: 0,
+            squawk: '',
             history: []
         };
     }

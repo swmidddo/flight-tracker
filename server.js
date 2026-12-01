@@ -416,6 +416,8 @@ function parseFlightRadar24Data(raw) {
             const altFt = Number(flightArr[4]) || 0;
             const speedKts = Number(flightArr[5]) || 0;
             const heading = Number(flightArr[3]) || 0;
+            const rawSquawk = safeStr(flightArr[6]);
+            const squawk = (rawSquawk && rawSquawk !== '0000') ? rawSquawk : '';
             const registration = safeStr(flightArr[9]);
             const aircraftType = safeStr(flightArr[8]) || 'Unknown';
             const originCode = safeStr(flightArr[11]);
@@ -532,6 +534,7 @@ function parseFlightRadar24Data(raw) {
                 currentSpeed: speedKts,
                 currentHeading: heading,
                 verticalRate: verticalRate,
+                squawk: squawk,
                 history: [],
                 isLive: true
             });

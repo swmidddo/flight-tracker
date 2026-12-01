@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '8.3';
+    const APP_VERSION = '8.4';
 
     function compareVersions(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
@@ -270,10 +270,176 @@ document.addEventListener('DOMContentLoaded', () => {
     let useNauticalUnits = safeStorage.getItem('pref_useNauticalUnits', 'false') === 'true';
     let watchlistOnly = safeStorage.getItem('pref_watchlistOnly', 'false') === 'true';
     let alertsEnabled = safeStorage.getItem('pref_alertsEnabled', 'false') === 'true';
+    let specialtyFilter = safeStorage.getItem('pref_specialtyFilter', 'all');
     let isFollowingAircraft = false;
     let weatherRadarLayer = null;
     let weatherRadarRequestId = 0;
     let fetchFailCount = 0;
+
+    // Live Squawk Emergency Detection & Specialty Aircraft Classification (v8.4)
+    const EMERGENCY_SQUAWKS = {
+        '7700': 'General Emergency',
+        '7600': 'Radio Failure',
+        '7500': 'Unlawful Interference'
+    };
+
+    const HEAVY_TYPE_CODES = new Set([
+        'A388', 'A380', 'B744', 'B748', 'B742', 'B743', 'B788', 'B789', 'B78X',
+        'A359', 'A35K', 'A350', 'B77W', 'B772', 'B77L', 'B773', 'B77F',
+        'A332', 'A333', 'A339', 'A33F', 'A343', 'A346', 'B763', 'B764', 'B762',
+        'MD11', 'A124', 'C17', 'IL76', 'K35R', 'A330'
+    ]);
+
+    const FIFO_REGIONAL_AIRLINES = new Set([
+        'UTY', 'QLK', 'NWK', 'RXA', 'FJS', 'LNK', 'SKP', 'SHQ', 'PEL', 'VBH', 'NJS', 'JTE', 'ANO', 'QJE', 'EFA'
+    ]);
+
+    const FIFO_REGIONAL_TYPES = new Set([
+        'F100', 'F70', 'DH8D', 'DH8C', 'DH8A', 'DH8B', 'SF34', 'E190', 'E195', 'E170', 'E75L',
+        'AT76', 'AT72', 'AT45', 'AT43', 'B190', 'SW4', 'JS32', 'E120', 'BCS3', 'A220'
+    ]);
+
+    const notifiedEmergencies = new Set();
+    let activeEmergencyFlightId = null;
+
+    function getEmergencyInfo(flight) {
+        if (!flight || !flight.squawk) return null;
+        const sqk = String(flight.squawk).trim();
+        if (EMERGENCY_SQUAWKS[sqk]) {
+            return { code: sqk, label: EMERGENCY_SQUAWKS[sqk] };
+        }
+        return null;
+    }
+
+    function isRFDSFlight(flight) {
+        if (!flight) return false;
+        const fn = (flight.flightNo || '').toUpperCase();
+        const cs = (flight.callsign || '').toUpperCase();
+        const reg = (flight.registration || '').toUpperCase();
+        const airline = (flight.airline || '').toUpperCase();
+        const type = (flight.aircraftType || '').toUpperCase();
+
+        if (cs.startsWith('FD') || cs.startsWith('RFD') || cs.startsWith('FLYDOC') ||
+            cs.startsWith('AM') || cs.startsWith('MED') || cs.startsWith('NSM') || cs.startsWith('QGA') ||
+            fn.startsWith('FD') || fn.startsWith('RFD') || fn.startsWith('FLYDOC')) {
+            return true;
+        }
+        if (airline.includes('FLYING DOCTOR') || airline.includes('RFDS') || airline.includes('AEROMEDICAL') || airline.includes('RESCUE')) {
+            return true;
+        }
+        if (/^VH-FD[A-Z]$/.test(reg) || reg === 'VH-VFD' || reg === 'VH-VFN' || /^VH-MW[A-Z]$/.test(reg)) {
+            return true;
+        }
+        if ((type === 'PC12' || type === 'PC24' || type === 'BE20' || type === 'B350') &&
+            (cs.includes('DOC') || cs.includes('MED') || cs.includes('RESC'))) {
+            return true;
+        }
+        return false;
+    }
+
+    function isHeavyFlight(flight) {
+        if (!flight) return false;
+        const type = (flight.aircraftType || '').toUpperCase().trim();
+        if (HEAVY_TYPE_CODES.has(type)) return true;
+        return /(A380|A350|A330|A340|787|777|747|767)/.test(type);
+    }
+
+    function isFifoRegionalFlight(flight) {
+        if (!flight) return false;
+        const ac = (flight.airlineCode || '').toUpperCase();
+        if (FIFO_REGIONAL_AIRLINES.has(ac)) return true;
+        const type = (flight.aircraftType || '').toUpperCase().trim();
+        if (FIFO_REGIONAL_TYPES.has(type)) return true;
+        const fn = (flight.flightNo || '').toUpperCase();
+        if (/^(QQ|ZL|FC|HK|QN|SH|FP)\d/.test(fn)) return true;
+        return false;
+    }
+
+    function matchesSpecialtyFilter(flight, filter) {
+        if (!filter || filter === 'all') return true;
+        if (filter === 'rfds') return isRFDSFlight(flight);
+        if (filter === 'heavy') return isHeavyFlight(flight);
+        if (filter === 'fifo') return isFifoRegionalFlight(flight);
+        if (filter === 'emergency') return Boolean(getEmergencyInfo(flight));
+        return true;
+    }
+
+    function updateSpecialtyChipsUI(flights) {
+        const container = document.getElementById('specialty-chips-row');
+        if (!container) return;
+
+        let emergencyCount = 0;
+        if (flights && flights.length > 0) {
+            for (let i = 0; i < flights.length; i++) {
+                if (getEmergencyInfo(flights[i])) emergencyCount++;
+            }
+        }
+
+        container.querySelectorAll('.specialty-chip').forEach(btn => {
+            const key = btn.dataset.specialty;
+            btn.classList.toggle('active', specialtyFilter === key);
+        });
+
+        const emergChip = document.getElementById('chip-emergency');
+        if (emergChip) {
+            emergChip.classList.toggle('has-emergency', emergencyCount > 0);
+            emergChip.textContent = emergencyCount > 0 ? `🚨 Emerg (${emergencyCount})` : '🚨 Emerg';
+        }
+    }
+
+    function updateEmergencyBanner(flights) {
+        const banner = document.getElementById('emergency-squawk-banner');
+        const titleEl = document.getElementById('emergency-banner-title');
+        const descEl = document.getElementById('emergency-banner-desc');
+        if (!banner) return;
+
+        const activeEmergencies = [];
+        for (let i = 0; i < flights.length; i++) {
+            const info = getEmergencyInfo(flights[i]);
+            if (info) {
+                activeEmergencies.push({ flight: flights[i], info });
+            }
+        }
+
+        if (activeEmergencies.length === 0) {
+            activeEmergencyFlightId = null;
+            banner.style.display = 'none';
+            return;
+        }
+
+        const primary = activeEmergencies[0];
+        activeEmergencyFlightId = primary.flight.id;
+
+        const orig = (primary.flight.origin && primary.flight.origin.code) ? primary.flight.origin.code : 'UNK';
+        const dest = (primary.flight.dest && primary.flight.dest.code) ? primary.flight.dest.code : 'UNK';
+        const extra = activeEmergencies.length > 1 ? ` (+${activeEmergencies.length - 1} more)` : '';
+
+        if (titleEl) {
+            titleEl.textContent = `SQUAWK ${primary.info.code} — ${primary.info.label.toUpperCase()}${extra}`;
+        }
+        if (descEl) {
+            descEl.textContent = `${primary.flight.flightNo} (${orig} ➔ ${dest}) • ${primary.flight.airline}`;
+        }
+        banner.style.display = 'flex';
+
+        // Fire one-time toast / browser alert for newly detected emergency squawks
+        activeEmergencies.forEach(({ flight, info }) => {
+            const alertKey = `${flight.id}_${info.code}`;
+            if (!notifiedEmergencies.has(alertKey)) {
+                notifiedEmergencies.add(alertKey);
+                if (notifiedEmergencies.size > 100) {
+                    const oldest = notifiedEmergencies.values().next().value;
+                    notifiedEmergencies.delete(oldest);
+                }
+                const oCode = (flight.origin && flight.origin.code) ? flight.origin.code : 'UNK';
+                const dCode = (flight.dest && flight.dest.code) ? flight.dest.code : 'UNK';
+                const toastTitle = `🚨 SQUAWK ${info.code} • ${flight.flightNo}`;
+                const toastMsg = `${info.label} (${oCode} ➔ ${dCode}). Click to locate.`;
+                showWatchlistToast(toastTitle, toastMsg, 'rose', flight.id);
+                sendBrowserNotification(toastTitle, toastMsg);
+            }
+        });
+    }
 
     // My Flights Watchlist (persisted by uppercase flight number)
     const pinnedFlights = new Set();
@@ -706,11 +872,13 @@ document.addEventListener('DOMContentLoaded', () => {
         return flight.airlineColor || '#06b6d4';
     }
 
-    function createPlaneIcon(heading, color, isSelected, isScheduled, status, isPinned = false) {
-        const size = isSelected ? 32 : (isPinned ? 26 : 22);
-        const glowSize = isSelected ? '12px' : (isPinned ? '8px' : '4px');
+    function createPlaneIcon(heading, color, isSelected, isScheduled, status, isPinned = false, emergencySquawk = '') {
+        const isEmergency = Boolean(emergencySquawk);
+        const size = isEmergency ? 32 : (isSelected ? 32 : (isPinned ? 26 : 22));
+        const iconColor = isEmergency ? '#f43f5e' : color;
+        const glowSize = (isSelected || isEmergency) ? '12px' : (isPinned ? '8px' : '4px');
         const pulseClass = isSelected ? 'plane-pulse' : '';
-        const opacity = isScheduled ? 0.65 : 1.0;
+        const opacity = (isScheduled && !isEmergency) ? 0.65 : 1.0;
         
         let trendBadge = '';
         if (status === 'Climbing') {
@@ -719,7 +887,11 @@ document.addEventListener('DOMContentLoaded', () => {
             trendBadge = `<div class="plane-trend descend" title="Descending">▼</div>`;
         }
 
-        const pinnedMarkup = isPinned
+        const emergencyMarkup = isEmergency
+            ? `<div class="plane-emergency-ring"></div><div class="plane-emergency-badge">${escapeHtml(emergencySquawk)}</div>`
+            : '';
+
+        const pinnedMarkup = (isPinned && !isEmergency)
             ? `<div class="plane-pinned-ring"></div><div class="plane-pinned-star">★</div>`
             : '';
 
@@ -727,9 +899,10 @@ document.addEventListener('DOMContentLoaded', () => {
             className: `plane-icon-div ${pulseClass}`,
             html: `
                 <div style="position: relative; width: ${size}px; height: ${size}px; opacity: ${opacity};">
+                    ${emergencyMarkup}
                     ${pinnedMarkup}
                     <div style="width: 100%; height: 100%; transform: rotate(${heading}deg); transition: transform 0.25s linear;">
-                        <svg viewBox="0 0 24 24" width="100%" height="100%" fill="${color}" style="filter: drop-shadow(0 0 ${glowSize} ${color}); display: block;">
+                        <svg viewBox="0 0 24 24" width="100%" height="100%" fill="${iconColor}" style="filter: drop-shadow(0 0 ${glowSize} ${iconColor}); display: block;">
                             <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/>
                         </svg>
                     </div>
@@ -777,17 +950,20 @@ document.addEventListener('DOMContentLoaded', () => {
         const directFlightSearchEnabled = hasSearch && cleanQuery.length >= 3;
 
         return flights.filter(f => {
-            // If there is an active search filter matching flight identifier or registration, bypass other filters
+            // If there is an active search filter matching flight identifier, registration, or 4-digit squawk, bypass other filters
             if (directFlightSearchEnabled) {
                 const flightNo = (f.flightNo || '').toLowerCase().replace(/\s+/g, '');
                 const callsign = (f.callsign || '').toLowerCase().replace(/\s+/g, '');
                 const reg = (f.registration || '').toLowerCase();
-                if (flightNo.includes(cleanQuery) || callsign.includes(cleanQuery) || reg.includes(cleanQuery)) {
+                const sqk = (f.squawk || '').toLowerCase();
+                if (flightNo.includes(cleanQuery) || callsign.includes(cleanQuery) || reg.includes(cleanQuery) || (sqk && sqk === cleanQuery)) {
                     return true;
                 }
             }
 
             if (watchlistOnly && !isFlightPinned(f)) return false;
+
+            if (specialtyFilter !== 'all' && !matchesSpecialtyFilter(f, specialtyFilter)) return false;
 
             if (hideInternational && ((f.origin && f.origin.state === 'INTL') || (f.dest && f.dest.state === 'INTL'))) return false;
 
@@ -877,14 +1053,16 @@ document.addEventListener('DOMContentLoaded', () => {
             visibleIds.add(flight.id);
             const isSelected = flight.id === selectedFlightId;
             const isPinned = isFlightPinned(flight);
+            const emergencyInfo = getEmergencyInfo(flight);
+            const emergencySquawk = emergencyInfo ? emergencyInfo.code : '';
             const latlng = [flight.currentLat, flight.currentLon];
             const isScheduled = flight.status === 'Scheduled' || flight.status === 'Boarding' || flight.status === 'Delayed';
             const markerColor = getFlightMarkerColor(flight);
-            const targetZIndex = isSelected ? 2000 : (isPinned ? 1500 : 500);
+            const targetZIndex = emergencySquawk ? 2500 : (isSelected ? 2000 : (isPinned ? 1500 : 500));
 
             if (!planeMarkers[flight.id]) {
                 const marker = L.marker(latlng, {
-                    icon: createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status, isPinned),
+                    icon: createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status, isPinned, emergencySquawk),
                     zIndexOffset: targetZIndex
                 }).addTo(map);
 
@@ -901,6 +1079,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 marker._lastColor = markerColor;
                 marker._lastSelected = isSelected;
                 marker._lastPinned = isPinned;
+                marker._lastEmergency = emergencySquawk;
                 marker._lastScheduled = isScheduled;
                 marker._lastStatus = flight.status;
 
@@ -912,23 +1091,24 @@ document.addEventListener('DOMContentLoaded', () => {
                     marker.setLatLng(latlng);
                 }
                 
-                const selectionOrPinChanged = marker._lastSelected !== isSelected || marker._lastPinned !== isPinned;
+                const priorityChanged = marker._lastSelected !== isSelected || marker._lastPinned !== isPinned || marker._lastEmergency !== emergencySquawk;
                 // Only call setIcon if the icon properties changed (highly optimized)
                 if (marker._lastHeading !== flight.currentHeading || 
                     marker._lastColor !== markerColor || 
-                    selectionOrPinChanged ||
+                    priorityChanged ||
                     marker._lastScheduled !== isScheduled ||
                     marker._lastStatus !== flight.status) {
                     
-                    marker.setIcon(createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status, isPinned));
+                    marker.setIcon(createPlaneIcon(flight.currentHeading, markerColor, isSelected, isScheduled, flight.status, isPinned, emergencySquawk));
                     marker._lastHeading = flight.currentHeading;
                     marker._lastColor = markerColor;
                     marker._lastSelected = isSelected;
                     marker._lastPinned = isPinned;
+                    marker._lastEmergency = emergencySquawk;
                     marker._lastScheduled = isScheduled;
                     marker._lastStatus = flight.status;
                 }
-                if (selectionOrPinChanged) {
+                if (priorityChanged) {
                     marker.setZIndexOffset(targetZIndex);
                 }
             }
@@ -1180,6 +1360,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const filtered = (prefiltered ? prefiltered.slice() : getFilteredFlights(flights));
 
         filtered.sort((a, b) => {
+            const aEmerg = getEmergencyInfo(a) ? 0 : 1;
+            const bEmerg = getEmergencyInfo(b) ? 0 : 1;
+            if (aEmerg !== bEmerg) return aEmerg - bEmerg;
             const aPinned = isFlightPinned(a) ? 0 : 1;
             const bPinned = isFlightPinned(b) ? 0 : 1;
             if (aPinned !== bPinned) return aPinned - bPinned;
@@ -1308,12 +1491,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 const safeStatus = escapeHtml(f.status);
                 const safeColor = escapeHtml(f.airlineColor || '#6b7280');
                 const isPinned = isFlightPinned(f);
+                const emergInfo = getEmergencyInfo(f);
+                const emergBadgeHtml = emergInfo ? `<span class="card-squawk-emergency">🚨 ${escapeHtml(emergInfo.code)}</span>` : '';
 
                 chunks.push(`
-                    <div class="flight-card ${isSelected ? 'selected' : ''} ${isPinned ? 'pinned-card' : ''}" style="--airline-color: ${safeColor}" data-id="${safeId}">
+                    <div class="flight-card ${isSelected ? 'selected' : ''} ${isPinned ? 'pinned-card' : ''} ${emergInfo ? 'emergency-card' : ''}" style="--airline-color: ${safeColor}" data-id="${safeId}">
                         <div class="card-top">
                             <span class="airline-logo-badge ${badgeStyleClass}">${escapeHtml(carrierCode)}</span>
-                            <span class="flight-no">${safeFlightNo}</span>
+                            <span class="flight-no">${safeFlightNo}${emergBadgeHtml}</span>
                             <div class="card-top-right">
                                 <span class="airline-name">${safeAirline}</span>
                                 <button type="button" class="card-pin-btn ${isPinned ? 'pinned' : ''}" data-pin-flight="${safeFlightNo}" title="${isPinned ? 'Unpin from My Flights' : 'Pin to My Flights'}">${isPinned ? '★' : '☆'}</button>
@@ -1607,6 +1792,26 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
+        // Live Transponder Squawk Badge & Emergency Callout
+        const squawkEl = document.getElementById('telemetry-squawk-badge');
+        const emergencyCallout = document.getElementById('telemetry-emergency-callout');
+        const emergencyText = document.getElementById('telemetry-emergency-text');
+        const emergencyInfo = getEmergencyInfo(flight);
+
+        if (squawkEl) {
+            const sqkCode = flight.squawk ? String(flight.squawk).trim() : '';
+            squawkEl.textContent = sqkCode ? `SQK: ${sqkCode}` : 'SQK: --';
+            squawkEl.classList.toggle('squawk-emergency', Boolean(emergencyInfo));
+        }
+        if (emergencyCallout && emergencyText) {
+            if (emergencyInfo) {
+                emergencyText.textContent = `SQUAWK ${emergencyInfo.code} — ${emergencyInfo.label.toUpperCase()}`;
+                emergencyCallout.style.display = 'flex';
+            } else {
+                emergencyCallout.style.display = 'none';
+            }
+        }
+
         // Photo elements
         const photoContainer = document.getElementById('telemetry-photo-container');
         const photoImg = document.getElementById('telemetry-photo-img');
@@ -1889,6 +2094,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 11. Unified UI Binder (computes filtered flight list once per cycle)
     function updateDashboard(flights) {
+        updateEmergencyBanner(flights);
+        updateSpecialtyChipsUI(flights);
         const filtered = getFilteredFlights(flights);
         updateMapLayers(flights, filtered);
         updateSidebar(flights, filtered);
@@ -1920,6 +2127,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 selectedFlightId = null;
                 isFollowingAircraft = false;
                 watchlistOnly = false;
+                specialtyFilter = 'all';
                 if (prevSelectedAirportCode) {
                     setAirportMarkerSelected(prevSelectedAirportCode, false);
                     prevSelectedAirportCode = null;
@@ -2149,6 +2357,7 @@ document.addEventListener('DOMContentLoaded', () => {
         safeStorage.setItem('pref_useNauticalUnits', String(useNauticalUnits));
         safeStorage.setItem('pref_watchlistOnly', String(watchlistOnly));
         safeStorage.setItem('pref_alertsEnabled', String(alertsEnabled));
+        safeStorage.setItem('pref_specialtyFilter', specialtyFilter);
     }
 
     function setWeatherRadarState(active) {
@@ -2552,6 +2761,43 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    const specialtyChipsRow = document.getElementById('specialty-chips-row');
+    if (specialtyChipsRow) {
+        specialtyChipsRow.addEventListener('click', (e) => {
+            const chip = e.target.closest('.specialty-chip');
+            if (!chip || !chip.dataset.specialty) return;
+            const target = chip.dataset.specialty;
+            specialtyFilter = (specialtyFilter === target) ? 'all' : target;
+            sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
+            savePreferences();
+            updateDashboard(getActiveRouteList());
+        });
+    }
+
+    const btnLocateEmergency = document.getElementById('btn-locate-emergency');
+    if (btnLocateEmergency) {
+        btnLocateEmergency.addEventListener('click', () => {
+            if (!activeEmergencyFlightId) return;
+            // Ensure active filters don't hide the emergency aircraft
+            watchlistOnly = false;
+            specialtyFilter = 'all';
+            searchFilter = '';
+            airlineFilter = 'all';
+            typeFilter = 'all';
+            stateFilter = 'all';
+            statusFilter = 'all';
+            if (searchInput) searchInput.value = '';
+            if (selectAirline) selectAirline.value = 'all';
+            if (selectType) selectType.value = 'all';
+            if (selectState) selectState.value = 'all';
+            if (selectStatus) selectStatus.value = 'all';
+            toggleClearSearchButton();
+            updateWatchlistUI();
+            savePreferences();
+            selectFlight(activeEmergencyFlightId);
+        });
+    }
+
     document.getElementById('btn-toggle-weather').addEventListener('click', () => {
         setWeatherRadarState(!weatherRadarActive);
     });
@@ -2757,6 +3003,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 const hex = safeStr(fArr[0]).toUpperCase();
+                const rawSquawk = safeStr(fArr[6]);
+                const squawk = (rawSquawk && rawSquawk !== '0000') ? rawSquawk : '';
                 const durationMs = Math.max(0, Math.round(arrivalTime.getTime() - departureTime.getTime()));
 
                 flights.push({
@@ -2787,6 +3035,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     currentSpeed: Number(fArr[5]) || 0,
                     currentHeading: Number(fArr[3]) || 0,
                     verticalRate: vrate,
+                    squawk: squawk,
                     history: [],
                     isLive: true
                 });
@@ -3072,5 +3321,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     updateWatchlistUI();
+    updateSpecialtyChipsUI([]);
     fetchLiveFlights();
 });

@@ -2654,4 +2654,241 @@ body.mobile-optimized .plane-icon-div svg {
     .watchlist-toast-container {
         top: calc(env(safe-area-inset-top, 0px) + 12px);
     }
+    .emergency-squawk-banner {
+        top: calc(env(safe-area-inset-top, 0px) + 10px);
+        padding: 8px 10px;
+    }
+}
+
+/* ===== SQUAWK CODES, EMERGENCY ALERTS & SPECIALTY CHIPS (v8.4) ===== */
+.specs-badges-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.squawk-badge {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    background: rgba(6, 182, 212, 0.12);
+    border: 1px solid rgba(6, 182, 212, 0.3);
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: var(--cyan);
+}
+
+.squawk-badge.squawk-emergency {
+    background: rgba(244, 63, 94, 0.2);
+    border-color: var(--rose);
+    color: var(--rose);
+    box-shadow: 0 0 10px var(--rose-glow);
+    animation: emergencyPulse 1.1s ease-in-out infinite;
+}
+
+.telemetry-emergency-callout {
+    margin-top: 12px;
+    background: rgba(244, 63, 94, 0.14);
+    border: 1px solid rgba(244, 63, 94, 0.5);
+    border-left: 4px solid var(--rose);
+    border-radius: 8px;
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 800;
+    color: var(--rose);
+    letter-spacing: 0.03em;
+}
+
+.emergency-squawk-banner {
+    position: absolute;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1260;
+    width: min(460px, calc(100% - 32px));
+    background: rgba(28, 10, 18, 0.94);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1.5px solid var(--rose);
+    border-radius: 12px;
+    padding: 10px 14px;
+    box-shadow: 0 10px 32px rgba(244, 63, 94, 0.38);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    animation: slideDown 0.25s ease-out;
+}
+
+body.light-mode .emergency-squawk-banner {
+    background: rgba(255, 241, 242, 0.96);
+    box-shadow: 0 10px 28px rgba(225, 29, 72, 0.2);
+}
+
+.emergency-banner-body {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.emergency-pulse-icon {
+    font-size: 1.25rem;
+    flex-shrink: 0;
+    animation: emergencyPulse 1s ease-in-out infinite;
+}
+
+.emergency-banner-text {
+    min-width: 0;
+}
+
+.emergency-banner-title {
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 800;
+    color: var(--rose);
+    letter-spacing: 0.03em;
+}
+
+.emergency-banner-desc {
+    font-size: 0.72rem;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.locate-emergency-btn {
+    background: var(--rose);
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: opacity 0.2s ease, transform 0.15s ease;
+}
+
+.locate-emergency-btn:hover {
+    opacity: 0.92;
+    transform: translateY(-1px);
+}
+
+/* Specialty Spotter Chips Row */
+.specialty-chips-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.specialty-chip {
+    background: var(--bg-tint-normal);
+    border: 1px solid var(--border-glass);
+    border-radius: 7px;
+    padding: 6px 4px;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 0.69rem;
+    font-weight: 700;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    white-space: nowrap;
+    transition: all 0.18s ease;
+}
+
+.specialty-chip:hover {
+    background: var(--bg-tint-heavy);
+    color: var(--text-primary);
+    border-color: var(--border-focus);
+}
+
+.specialty-chip.active {
+    background: rgba(6, 182, 212, 0.16);
+    border-color: var(--cyan);
+    color: var(--cyan);
+    box-shadow: 0 0 8px var(--cyan-glow);
+}
+
+.specialty-chip.chip-emergency.has-emergency {
+    border-color: rgba(244, 63, 94, 0.6);
+    color: var(--rose);
+    background: rgba(244, 63, 94, 0.12);
+    animation: emergencyPulse 1.3s ease-in-out infinite;
+}
+
+.specialty-chip.chip-emergency.active {
+    background: rgba(244, 63, 94, 0.24);
+    border-color: var(--rose);
+    color: var(--rose);
+    box-shadow: 0 0 10px var(--rose-glow);
+}
+
+/* Emergency Flight Card & Map Marker Highlight */
+.flight-card.emergency-card {
+    background: linear-gradient(135deg, rgba(244, 63, 94, 0.14), var(--bg-tint-subtle) 65%);
+    border-left: 3px solid var(--rose) !important;
+    border-color: rgba(244, 63, 94, 0.45);
+    box-shadow: 0 0 14px var(--rose-glow);
+}
+
+.card-squawk-emergency {
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 800;
+    background: var(--rose);
+    color: #ffffff;
+    padding: 1px 5px;
+    border-radius: 4px;
+    margin-left: 5px;
+    animation: emergencyPulse 1.1s ease-in-out infinite;
+}
+
+.plane-emergency-ring {
+    position: absolute;
+    inset: -7px;
+    border: 2.5px solid #f43f5e;
+    border-radius: 50%;
+    box-shadow: 0 0 14px rgba(244, 63, 94, 0.9);
+    pointer-events: none;
+    animation: emergencyRadarRing 1.1s ease-out infinite;
+}
+
+.plane-emergency-badge {
+    position: absolute;
+    bottom: -11px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #f43f5e;
+    color: #ffffff;
+    font-family: var(--font-mono);
+    font-size: 8px;
+    font-weight: 800;
+    padding: 0 3px;
+    border-radius: 3px;
+    line-height: 1.3;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+    pointer-events: none;
+    z-index: 15;
+}
+
+@keyframes emergencyPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+}
+
+@keyframes emergencyRadarRing {
+    0% { transform: scale(0.85); opacity: 1; }
+    100% { transform: scale(1.45); opacity: 0; }
 }
