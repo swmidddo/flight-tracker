@@ -21,7 +21,7 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
     
     <!-- Custom CSS styling -->
-    <link rel="stylesheet" href="style.css?v=8.5">
+    <link rel="stylesheet" href="style.css?v=8.6">
 </head>
 <body>
 
@@ -55,6 +55,7 @@
                 <button id="btn-theme-dark" class="theme-btn" title="Dark Map">Dark</button>
                 <button id="btn-theme-satellite" class="theme-btn" title="Satellite Map">Satellite</button>
                 <button id="btn-altitude-color-mode" class="theme-btn" title="Color Aircraft by Altitude Level">🎨 Alt</button>
+                <button id="btn-near-me" class="theme-btn" title="Find Aircraft Overhead / Near My Location">📍 Near Me</button>
             </div>
 
             <!-- Toast Warning Banner -->
@@ -141,6 +142,7 @@
                         </div>
                         <div class="progress-sub-info">
                             <span id="telemetry-eta-countdown" class="eta-countdown-badge">⏳ ETA: calculating...</span>
+                            <span id="telemetry-user-dist" class="user-dist-badge" style="display: none;">📍 --</span>
                             <span id="telemetry-total-dist" class="total-dist-badge">Total: --</span>
                         </div>
                     </div>
@@ -369,10 +371,33 @@
                 <button id="btn-clear-airport-filter" class="clear-btn">&times;</button>
             </div>
 
-            <!-- Table Lists Header -->
+            <!-- Overhead / Near Me Spotter Bar -->
+            <div id="near-me-bar" class="near-me-bar" style="display: none;">
+                <div class="near-me-top">
+                    <div class="near-me-info">
+                        <span class="near-me-dot"></span>
+                        <span id="near-me-summary">Overhead Spotter</span>
+                    </div>
+                    <button id="btn-close-near-me" type="button" class="clear-btn" title="Exit Near Me Mode">&times;</button>
+                </div>
+                <div id="near-me-radius-pills" class="near-me-radius-pills" role="group" aria-label="Spotter Range">
+                    <button type="button" class="radius-pill" data-radius="50">50 km</button>
+                    <button type="button" class="radius-pill active" data-radius="150">150 km</button>
+                    <button type="button" class="radius-pill" data-radius="300">300 km</button>
+                    <button type="button" class="radius-pill" data-radius="0">All</button>
+                </div>
+            </div>
+
+            <!-- Table Lists Header with Sort Selector -->
             <div class="board-header">
                 <span>FLIGHT / ROUTE</span>
-                <span>STATE</span>
+                <select id="select-sort" class="board-sort-select" aria-label="Sort flights">
+                    <option value="status">Sort: Status</option>
+                    <option value="distance">Sort: Closest to Me</option>
+                    <option value="altitude">Sort: Highest Alt</option>
+                    <option value="speed">Sort: Fastest Speed</option>
+                    <option value="eta">Sort: Soonest ETA</option>
+                </select>
             </div>
 
             <!-- Scrollable Board list -->
@@ -383,7 +408,7 @@
             <!-- Sidebar Footer with Version Info -->
             <div class="sidebar-footer">
                 <span>AeroTrack Pro © 2026</span>
-                <span id="app-version-display" class="version-label">v8.5</span>
+                <span id="app-version-display" class="version-label">v8.6</span>
             </div>
         </div>
 
@@ -403,10 +428,10 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
     <!-- Application modules -->
-    <script src="aircraft_specs.js?v=8.5"></script>
-    <script src="airports.js?v=8.5"></script>
-    <script src="airlines.js?v=8.5"></script>
-    <script src="simulator.js?v=8.5"></script>
-    <script src="app.js?v=8.5"></script>
+    <script src="aircraft_specs.js?v=8.6"></script>
+    <script src="airports.js?v=8.6"></script>
+    <script src="airlines.js?v=8.6"></script>
+    <script src="simulator.js?v=8.6"></script>
+    <script src="app.js?v=8.6"></script>
 </body>
 </html>

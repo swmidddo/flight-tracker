@@ -15,7 +15,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // PWA Cache Update Detector
-    const APP_VERSION = '8.5';
+    const APP_VERSION = '8.6';
 
     function compareVersions(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
@@ -271,10 +271,206 @@ document.addEventListener('DOMContentLoaded', () => {
     let watchlistOnly = safeStorage.getItem('pref_watchlistOnly', 'false') === 'true';
     let alertsEnabled = safeStorage.getItem('pref_alertsEnabled', 'false') === 'true';
     let specialtyFilter = safeStorage.getItem('pref_specialtyFilter', 'all');
+    let sortMode = safeStorage.getItem('pref_sortMode', 'status');
+    if (!['status', 'distance', 'altitude', 'speed', 'eta'].includes(sortMode) || sortMode === 'distance') {
+        sortMode = 'status'; // Reset distance sort until live GPS location is acquired
+    }
+    const savedRadius = parseInt(safeStorage.getItem('pref_nearMeRadiusKm', '150'), 10);
+    let nearMeRadiusKm = [0, 50, 150, 300].includes(savedRadius) ? savedRadius : 150;
+    let nearMeActive = false;
+    let isLocatingUser = false;
+    let userLocation = null; // { lat, lon }
+    let userLocationMarker = null;
+    let userRangeCircle = null;
     let isFollowingAircraft = false;
     let weatherRadarLayer = null;
     let weatherRadarRequestId = 0;
     let fetchFailCount = 0;
+
+    // Overhead / Near Me GPS Spotter & Compass Helpers (v8.6)
+    const COMPASS_8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+
+    function getCompassDirection(bearing) {
+        if (!Number.isFinite(bearing)) return '';
+        const idx = Math.round((((bearing % 360) + 360) % 360) / 45) % 8;
+        return COMPASS_8[idx];
+    }
+
+    function getUserDistanceInfo(flight) {
+        if (!userLocation || !flight || !Number.isFinite(flight.currentLat) || !Number.isFinite(flight.currentLon)) {
+            return null;
+        }
+        const distKm = simulator.getGreatCircleDistance(userLocation.lat, userLocation.lon, flight.currentLat, flight.currentLon);
+        const bearing = simulator.getBearing(userLocation.lat, userLocation.lon, flight.currentLat, flight.currentLon);
+        const dir = getCompassDirection(bearing);
+        const displayVal = useNauticalUnits
+            ? `${Math.round(distKm * 0.539957)} NM`
+            : `${Math.round(distKm)} km`;
+        return {
+            distKm: distKm,
+            dir: dir,
+            label: `${displayVal} ${dir}`
+        };
+    }
+
+    function renderUserLocationOverlay(fitView = false) {
+        if (userLocationMarker) {
+            map.removeLayer(userLocationMarker);
+            userLocationMarker = null;
+        }
+        if (userRangeCircle) {
+            map.removeLayer(userRangeCircle);
+            userRangeCircle = null;
+        }
+
+        if (!nearMeActive || !userLocation) return;
+
+        const beaconIcon = L.divIcon({
+            className: 'user-location-marker',
+            html: `
+                <div class="user-gps-beacon">
+                    <div class="user-gps-pulse"></div>
+                    <div class="user-gps-core"></div>
+                </div>
+            `,
+            iconSize: [18, 18],
+            iconAnchor: [9, 9]
+        });
+
+        userLocationMarker = L.marker([userLocation.lat, userLocation.lon], {
+            icon: beaconIcon,
+            zIndexOffset: 1900
+        }).addTo(map);
+        userLocationMarker.bindTooltip('Your Location', {
+            direction: 'top',
+            offset: [0, -10],
+            className: 'plane-tooltip'
+        });
+
+        if (nearMeRadiusKm > 0) {
+            userRangeCircle = L.circle([userLocation.lat, userLocation.lon], {
+                radius: nearMeRadiusKm * 1000,
+                color: '#06b6d4',
+                weight: 1.5,
+                dashArray: '6, 6',
+                fillColor: '#06b6d4',
+                fillOpacity: 0.06,
+                interactive: false
+            }).addTo(map);
+        }
+
+        if (fitView) {
+            if (userRangeCircle) {
+                map.fitBounds(userRangeCircle.getBounds(), { padding: [36, 36], maxZoom: 11 });
+            } else {
+                map.setView([userLocation.lat, userLocation.lon], 8, { animate: true });
+            }
+        }
+    }
+
+    function updateNearMeUI(visibleCount = null) {
+        const btnNearMe = document.getElementById('btn-near-me');
+        if (btnNearMe) {
+            btnNearMe.classList.toggle('active', nearMeActive);
+            btnNearMe.textContent = isLocatingUser ? '📍 Locating...' : '📍 Near Me';
+        }
+
+        const bar = document.getElementById('near-me-bar');
+        const summaryEl = document.getElementById('near-me-summary');
+        const pillsWrap = document.getElementById('near-me-radius-pills');
+
+        if (bar) {
+            bar.style.display = (nearMeActive && userLocation) ? 'flex' : 'none';
+        }
+        if (summaryEl && nearMeActive && userLocation) {
+            const countPrefix = visibleCount !== null ? `${visibleCount} aircraft ` : '';
+            if (nearMeRadiusKm > 0) {
+                const radLabel = useNauticalUnits ? `${Math.round(nearMeRadiusKm * 0.539957)} NM` : `${nearMeRadiusKm} km`;
+                summaryEl.textContent = `${countPrefix}within ${radLabel}`;
+            } else {
+                summaryEl.textContent = `${countPrefix}sorted by distance`;
+            }
+        }
+        if (pillsWrap) {
+            pillsWrap.querySelectorAll('.radius-pill').forEach(btn => {
+                const val = parseInt(btn.dataset.radius, 10);
+                btn.classList.toggle('active', val === nearMeRadiusKm);
+                if (val > 0) {
+                    btn.textContent = useNauticalUnits ? `${Math.round(val * 0.539957)} NM` : `${val} km`;
+                } else {
+                    btn.textContent = 'All';
+                }
+            });
+        }
+
+        const sortSelect = document.getElementById('select-sort');
+        if (sortSelect && sortSelect.value !== sortMode) {
+            sortSelect.value = sortMode;
+        }
+    }
+
+    function clearNearMeMode() {
+        nearMeActive = false;
+        isLocatingUser = false;
+        userLocation = null;
+        if (sortMode === 'distance') {
+            sortMode = 'status';
+        }
+        renderUserLocationOverlay(false);
+        savePreferences();
+        updateNearMeUI();
+        updateDashboard(getActiveRouteList());
+    }
+
+    function activateNearMeMode(switchSortToDistance = true) {
+        if (isLocatingUser) return;
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+            showWatchlistToast('📍 Location Unavailable', 'Your browser does not support GPS geolocation.', 'rose');
+            return;
+        }
+
+        isLocatingUser = true;
+        updateNearMeUI();
+
+        navigator.geolocation.getCurrentPosition(
+            (pos) => {
+                isLocatingUser = false;
+                userLocation = {
+                    lat: pos.coords.latitude,
+                    lon: pos.coords.longitude
+                };
+                nearMeActive = true;
+                if (switchSortToDistance) {
+                    sortMode = 'distance';
+                }
+                sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
+                renderUserLocationOverlay(true);
+                savePreferences();
+                updateDashboard(getActiveRouteList());
+
+                const radText = nearMeRadiusKm > 0
+                    ? (useNauticalUnits ? `${Math.round(nearMeRadiusKm * 0.539957)} NM` : `${nearMeRadiusKm} km`)
+                    : 'all ranges';
+                showWatchlistToast('📍 Overhead Spotter Active', `Tracking aircraft within ${radText} of your location.`, 'cyan');
+            },
+            (err) => {
+                isLocatingUser = false;
+                if (sortMode === 'distance' && !userLocation) {
+                    sortMode = 'status';
+                }
+                updateNearMeUI();
+                let reason = 'Unable to determine your location.';
+                if (err && err.code === 1) reason = 'Location permission was denied. Allow location access in browser settings to use Near Me.';
+                else if (err && err.code === 3) reason = 'Location request timed out. Please try again.';
+                showWatchlistToast('📍 Location Error', reason, 'rose');
+            },
+            {
+                enableHighAccuracy: false,
+                timeout: 10000,
+                maximumAge: 60000
+            }
+        );
+    }
 
     // Live Squawk Emergency Detection & Specialty Aircraft Classification (v8.4)
     const EMERGENCY_SQUAWKS = {
@@ -967,6 +1163,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (specialtyFilter !== 'all' && !matchesSpecialtyFilter(f, specialtyFilter)) return false;
 
+            if (nearMeActive && userLocation && nearMeRadiusKm > 0) {
+                if (!Number.isFinite(f.currentLat) || !Number.isFinite(f.currentLon)) return false;
+                const distFromUser = simulator.getGreatCircleDistance(userLocation.lat, userLocation.lon, f.currentLat, f.currentLon);
+                if (distFromUser > nearMeRadiusKm) return false;
+            }
+
             if (hideInternational && ((f.origin && f.origin.state === 'INTL') || (f.dest && f.dest.state === 'INTL'))) return false;
 
             if (typeFilter !== 'all') {
@@ -1498,6 +1700,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const filtered = (prefiltered ? prefiltered.slice() : getFilteredFlights(flights));
 
+        // Precompute user distances once per render for O(N) sorting and card readouts
+        const userDistMap = new Map();
+        if (userLocation) {
+            for (let i = 0; i < filtered.length; i++) {
+                const fl = filtered[i];
+                const dInfo = getUserDistanceInfo(fl);
+                if (dInfo) userDistMap.set(fl.id, dInfo);
+            }
+        }
+
+        const nowForSort = Date.now();
         filtered.sort((a, b) => {
             const aEmerg = getEmergencyInfo(a) ? 0 : 1;
             const bEmerg = getEmergencyInfo(b) ? 0 : 1;
@@ -1505,8 +1718,32 @@ document.addEventListener('DOMContentLoaded', () => {
             const aPinned = isFlightPinned(a) ? 0 : 1;
             const bPinned = isFlightPinned(b) ? 0 : 1;
             if (aPinned !== bPinned) return aPinned - bPinned;
+
+            if (sortMode === 'distance' && userLocation) {
+                const da = userDistMap.has(a.id) ? userDistMap.get(a.id).distKm : Infinity;
+                const db = userDistMap.has(b.id) ? userDistMap.get(b.id).distKm : Infinity;
+                if (da !== db) return da - db;
+            } else if (sortMode === 'altitude') {
+                const diffAlt = (b.currentAlt || 0) - (a.currentAlt || 0);
+                if (diffAlt !== 0) return diffAlt;
+            } else if (sortMode === 'speed') {
+                const diffSpd = (b.currentSpeed || 0) - (a.currentSpeed || 0);
+                if (diffSpd !== 0) return diffSpd;
+            } else if (sortMode === 'eta') {
+                const getEtaMs = (fl) => {
+                    if (fl.status === 'Landed') return Infinity;
+                    const t = new Date(fl.arrivalTime).getTime() + ((fl.delayMinutes || 0) * 60 * 1000);
+                    return Number.isNaN(t) ? Infinity : Math.max(0, t - nowForSort);
+                };
+                const ea = getEtaMs(a);
+                const eb = getEtaMs(b);
+                if (ea !== eb) return ea - eb;
+            }
+
             return (STATUS_SORT_ORDER[a.status] || 9) - (STATUS_SORT_ORDER[b.status] || 9);
         });
+
+        updateNearMeUI(filtered.length);
 
         let cardsHtml = '';
         if (filtered.length === 0) {
@@ -1601,6 +1838,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 const carrierCode = (f.flightNo || '??').substring(0, 2).toUpperCase();
                 const badgeStyleClass = KNOWN_CARRIER_BADGES.has(carrierCode) ? carrierCode.toLowerCase() : 'other';
 
+                const userDistInfo = userDistMap.get(f.id) || null;
+                const userDistPillHtml = userDistInfo ? `<span class="user-dist-pill">📍 ${escapeHtml(userDistInfo.label)}</span>` : '';
+
                 let telemetryLine = '';
                 if (isInFlightOrDelayed && f.currentAlt > 0) {
                     const altStr = f.currentAlt.toLocaleString();
@@ -1616,6 +1856,14 @@ document.addEventListener('DOMContentLoaded', () => {
                         <div class="card-telemetry-row">
                             <span>✈ Alt: <strong>${altStr} ft${vsiIndicator}</strong></span>
                             <span>Speed: <strong>${speedDisplay}</strong></span>
+                            ${userDistPillHtml}
+                        </div>
+                    `;
+                } else if (userDistPillHtml) {
+                    telemetryLine = `
+                        <div class="card-telemetry-row">
+                            <span>Distance from you</span>
+                            ${userDistPillHtml}
                         </div>
                     `;
                 }
@@ -1823,7 +2071,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Live ETA Countdown & Total Distance calculation
         const etaCountdownEl = document.getElementById('telemetry-eta-countdown');
+        const userDistEl = document.getElementById('telemetry-user-dist');
         const totalDistEl = document.getElementById('telemetry-total-dist');
+
+        if (userDistEl) {
+            const uDist = getUserDistanceInfo(flight);
+            if (uDist) {
+                userDistEl.textContent = `📍 ${uDist.label}`;
+                userDistEl.style.display = 'inline-block';
+            } else {
+                userDistEl.style.display = 'none';
+            }
+        }
         
         let totalDistKm = 0;
         if (flight.origin && flight.origin.lat !== null && flight.dest && flight.dest.lat !== null) {
@@ -2268,6 +2527,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 isFollowingAircraft = false;
                 watchlistOnly = false;
                 specialtyFilter = 'all';
+                sortMode = 'status';
+                if (nearMeActive) {
+                    nearMeActive = false;
+                    userLocation = null;
+                    renderUserLocationOverlay(false);
+                }
                 if (prevSelectedAirportCode) {
                     setAirportMarkerSelected(prevSelectedAirportCode, false);
                     prevSelectedAirportCode = null;
@@ -2498,6 +2763,8 @@ document.addEventListener('DOMContentLoaded', () => {
         safeStorage.setItem('pref_watchlistOnly', String(watchlistOnly));
         safeStorage.setItem('pref_alertsEnabled', String(alertsEnabled));
         safeStorage.setItem('pref_specialtyFilter', specialtyFilter);
+        safeStorage.setItem('pref_sortMode', sortMode);
+        safeStorage.setItem('pref_nearMeRadiusKm', String(nearMeRadiusKm));
     }
 
     function setWeatherRadarState(active) {
@@ -2743,6 +3010,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const toggleMetricUnits = () => {
         useNauticalUnits = !useNauticalUnits;
         savePreferences();
+        updateNearMeUI();
         updateTelemetryDrawer(getActiveRouteList());
         updateSidebar(getActiveRouteList());
     };
@@ -2921,6 +3189,8 @@ document.addEventListener('DOMContentLoaded', () => {
             // Ensure active filters don't hide the emergency aircraft
             watchlistOnly = false;
             specialtyFilter = 'all';
+            nearMeActive = false;
+            renderUserLocationOverlay(false);
             searchFilter = '';
             airlineFilter = 'all';
             typeFilter = 'all';
@@ -2933,8 +3203,57 @@ document.addEventListener('DOMContentLoaded', () => {
             if (selectStatus) selectStatus.value = 'all';
             toggleClearSearchButton();
             updateWatchlistUI();
+            updateNearMeUI();
             savePreferences();
             selectFlight(activeEmergencyFlightId);
+        });
+    }
+
+    // Overhead / Near Me Spotter & Sidebar Sort Event Listeners (v8.6)
+    const btnNearMe = document.getElementById('btn-near-me');
+    if (btnNearMe) {
+        btnNearMe.addEventListener('click', () => {
+            if (nearMeActive) {
+                clearNearMeMode();
+            } else {
+                activateNearMeMode(true);
+            }
+        });
+    }
+
+    const btnCloseNearMe = document.getElementById('btn-close-near-me');
+    if (btnCloseNearMe) {
+        btnCloseNearMe.addEventListener('click', clearNearMeMode);
+    }
+
+    const nearMeRadiusPills = document.getElementById('near-me-radius-pills');
+    if (nearMeRadiusPills) {
+        nearMeRadiusPills.addEventListener('click', (e) => {
+            const pill = e.target.closest('.radius-pill');
+            if (!pill || pill.dataset.radius === undefined) return;
+            const newRad = parseInt(pill.dataset.radius, 10);
+            if (Number.isNaN(newRad) || newRad === nearMeRadiusKm) return;
+            nearMeRadiusKm = newRad;
+            sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
+            renderUserLocationOverlay(true);
+            savePreferences();
+            updateDashboard(getActiveRouteList());
+        });
+    }
+
+    const selectSort = document.getElementById('select-sort');
+    if (selectSort) {
+        selectSort.value = sortMode;
+        selectSort.addEventListener('change', (e) => {
+            const chosen = e.target.value;
+            if (chosen === 'distance' && !userLocation) {
+                activateNearMeMode(true);
+                return;
+            }
+            sortMode = chosen;
+            sidebarDisplayLimit = SIDEBAR_PAGE_SIZE;
+            savePreferences();
+            updateDashboard(getActiveRouteList());
         });
     }
 
@@ -3462,5 +3781,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     updateWatchlistUI();
     updateSpecialtyChipsUI([]);
+    updateNearMeUI();
     fetchLiveFlights();
 });

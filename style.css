@@ -2988,3 +2988,171 @@ body.light-mode .emergency-squawk-banner {
     background: var(--cyan);
     box-shadow: 0 0 10px var(--cyan);
 }
+
+/* ===== OVERHEAD / NEAR ME GPS SPOTTER & SIDEBAR SORT (v8.6) ===== */
+.board-header {
+    align-items: center;
+}
+
+.board-sort-select {
+    background: var(--bg-tint-normal);
+    border: 1px solid var(--border-glass);
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    outline: none;
+    cursor: pointer;
+    transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.board-sort-select:hover, .board-sort-select:focus {
+    border-color: var(--cyan);
+    background: var(--bg-tint-heavy);
+}
+
+.board-sort-select option {
+    background-color: var(--bg-solid-popup);
+    color: var(--text-primary);
+}
+
+.near-me-bar {
+    background: rgba(6, 182, 212, 0.09);
+    border-bottom: 1px solid rgba(6, 182, 212, 0.24);
+    padding: 9px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.near-me-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.near-me-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--cyan);
+}
+
+.near-me-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--cyan);
+    box-shadow: 0 0 8px var(--cyan);
+    animation: live-pulse-glow 1.8s infinite ease-in-out;
+    flex-shrink: 0;
+}
+
+.near-me-radius-pills {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 5px;
+}
+
+.radius-pill {
+    background: var(--bg-tint-normal);
+    border: 1px solid var(--border-glass);
+    border-radius: 6px;
+    padding: 4px 6px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: all 0.16s ease;
+}
+
+.radius-pill:hover {
+    color: var(--text-primary);
+    border-color: var(--cyan);
+}
+
+.radius-pill.active {
+    background: var(--cyan);
+    border-color: var(--cyan);
+    color: #020617 !important;
+    box-shadow: 0 0 8px var(--cyan-glow);
+}
+
+/* Distance-from-user pill in flight cards and telemetry drawer */
+.user-dist-pill {
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+    color: var(--emerald);
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.3);
+    padding: 1px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+}
+
+.user-dist-badge {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--emerald);
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.32);
+    padding: 2px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+}
+
+/* User GPS Beacon Marker on Map */
+.user-location-marker {
+    background: transparent !important;
+    border: none !important;
+}
+
+.user-gps-beacon {
+    position: relative;
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.user-gps-core {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--cyan);
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 12px var(--cyan);
+    z-index: 2;
+}
+
+.user-gps-pulse {
+    position: absolute;
+    inset: -8px;
+    border-radius: 50%;
+    border: 2px solid var(--cyan);
+    background: rgba(6, 182, 212, 0.18);
+    animation: gpsBeaconPulse 2s ease-out infinite;
+    pointer-events: none;
+}
+
+@keyframes gpsBeaconPulse {
+    0% { transform: scale(0.55); opacity: 0.95; }
+    100% { transform: scale(1.85); opacity: 0; }
+}
+
+@media (max-width: 600px) {
+    .map-theme-control {
+        flex-wrap: wrap;
+        max-width: calc(100vw - 80px);
+    }
+}
